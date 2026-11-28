@@ -14,7 +14,7 @@ import unittest
 
 
 REPO = Path(__file__).resolve().parents[1]
-TEMPLATE = REPO / "dot_t3/userdata/modify_private_settings.json"
+TEMPLATE = REPO / "dot_t3/private_userdata/modify_private_settings.json"
 
 FAVORITES = [
     {"provider": "codex", "model": "gpt-6-luna"},
@@ -140,7 +140,8 @@ class SettingsApplyTests(unittest.TestCase):
     def apply(self):
         result = subprocess.run(
             ["chezmoi", "--source", str(REPO), "--destination", str(self.home),
-             "apply", "--exclude=scripts", str(self.settings)],
+             "--persistent-state", str(self.home / "chezmoi-state.boltdb"),
+             "--no-tty", "apply", "--exclude=scripts", str(self.settings.parent)],
             capture_output=True,
             text=True,
         )
@@ -154,6 +155,7 @@ class SettingsApplyTests(unittest.TestCase):
         self.assertEqual(data["theme"], "system")
         self.assertEqual(data["favorites"], FAVORITES)
         self.assertEqual(data["providerInstances"]["grok"]["driver"], "grok")
+        self.assertEqual(stat.S_IMODE(self.settings.parent.stat().st_mode), 0o700)
         self.assertEqual(stat.S_IMODE(self.settings.stat().st_mode), 0o600)
         self.apply()
         self.assertEqual(self.settings.read_bytes(), first)
