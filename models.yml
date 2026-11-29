@@ -11,11 +11,14 @@
 #                Analysis Intelligence Index v5.0.1 results for each effort.
 #                A model page may group results for multiple efforts.
 #
-# Dispatch is a lookup, not a judgment: from the entries that list the task's
-# `complexity` (or, for a review, its `risk`), take the cheapest. For a review,
-# take the cheapest whose provider differs from the executor's, or the cheapest
-# when none does. A task's `model` and `effort`, when set, override the lookup.
-# Change the policy here, not on tasks.
+# Dispatch uses the approved entries that list the task's complexity or,
+# for a review, its risk. Apply any provider restriction the operator
+# approved for this assignment, then take the cheapest eligible entry.
+# For review, prefer a provider independent of the executor. If no
+# independent entry is eligible, take the cheapest eligible entry.
+# A task's model and effort override the lookup within its authorization.
+# When no entry fits, record the missing coverage and ask for a model
+# ruling before dispatching. Change the policy here.
 
 - model: fable-5.2
   provider: claude
