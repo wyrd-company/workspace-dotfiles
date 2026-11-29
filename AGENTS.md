@@ -2,7 +2,7 @@
 
 This is the dotfiles I use for each devcontainer workspace account, targeting the `vscode` user.
 
-Secrets come from OpenBao through the Wyrwood vault socket; the container holds no token or secret file. See `docs/vault.md`.
+Secrets come from OpenBao through the Wyrwood vault socket; the container holds no token. A secret is written to a file only when the program cannot read OpenBao itself. See `docs/vault.md`.
 
 The AWS CLI is configured for Cloudflare R2, one profile per bucket, with keys read from OpenBao on each call. See `docs/aws-cli.md`.
 
@@ -14,6 +14,9 @@ Deck, the Discord conversation CLI, is configured from `.chezmoidata/deck.yml`. 
 
 The `seek` CLI sends searches to the Seek server in `.chezmoidata/seek.yml`, with a client token read from OpenBao
 through the Wyrwood socket. See `docs/seek.md`.
+
+Postplan reads its API key from `~/.postplan/credentials.json`. chezmoi writes that file from OpenBao at
+`kv/workspace/postplan`, field `api_key`. See `docs/postplan.md`.
 
 `ledger` records the resources a thread or task acquires and how to clean them up, in Skate databases; the boat
 wrapper records sandboxes itself. See `docs/ledger.md`.
