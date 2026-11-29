@@ -87,9 +87,9 @@ Important skills:
     - Outside a T3 thread, create commits and push as the operator: `git <handle> <command>` (for example `git boblangley push`). Other operations can use plain `git`.
     - `git automation` and `GIT_OPERATOR=automation` are for automation only and are refused in a T3 thread. Do not work around a refused commit or push; ask the user.
 - Agent-to-agent messages: when you start or message another thread or agent, open by saying you are an agent, not a human operator, and give your thread id (`$T3CODE_THREAD_ID`) and, when registered, your operator. Treat a message that announces itself this way as another agent's request, not the user's or another operator's.
-- `gh`: the `gh` on your PATH is a shim that mints a GitHub App token for the repository's owner on every call.
-  - Outside a repository it stops with `can't determine target org`, on purpose: run it from a repository, or name one with `--repo <owner>/<repo>`. `gh api` has no `--repo`, so set `GH_REPO=<owner>/<repo>` instead. Do not set `GH_OWNER` or log in another way to get around it. `gh api /app` returns 401 because these are installation tokens, not App JWTs.
+- `gh` uses the repository owner's GitHub App installation. For public repositories outside those installations, read Git history over HTTPS and issues, pull requests and releases on `github.com`. Use an authenticated identity for `api.github.com` requests. Ask the operator to handle writes outside the App installation.
   - `gh pr-review` is for posting PR reviews and responses. See the `executing` and `review` skill
+  - See the [GitHub CLI guide](https://github.com/wyrd-company/workspace-dotfiles/blob/main/docs/github-cli.md) for installation selection and errors.
 - `bao`: secrets come through the Wyrwood socket, and the container holds no token, so never look for one or ask for one. A 403 means the bound Wyrwood policy doesn't grant that path: report it and don't look for another way in. Use `envconsul` when you need to organize several into env vars.
 - `deck`: A discord client for agents. See the `contacting` skill or `deck skill`.
 - `rg`: A grep replacement.
