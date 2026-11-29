@@ -9,19 +9,19 @@
 
 ### Memory
 
-Memory is short-term. Each night a Kaizen process turns every memory into a doc, skill, instruction, workflow, tool or issue, or deletes it, so nothing that matters can live only in a memory.
+Memory is short-term. A Kaizen process turns memories into docs, skills, instructions, workflows, tools or issues, or deletes them, so nothing that matters can live only in a memory.
 
 Before you save a memory, ask whether it is a change you can make or propose now: an `AGENTS.md`, a skill, a tool, a doc or an issue. Most lessons are. When it is, make the change, or open the pull request or issue, and save no memory.
 
 Save a memory only for what is not yet clear enough to act on: an observation about the process, a tool or a skill, or evidence of a problem not yet understood. Tag it `observation` and with its topics. Operator profiles, under Responses, are kept in memory on purpose and are the exception.
 
-When an issue asks for evidence, link the issue in each memory and record what happened, without judging it. The memory will be in a later agent's context, and a memory that argues for a conclusion steers that agent toward it.
+When an issue asks for evidence, link the issue in each memory and record what happened, without judging it. A later agent can retrieve the memory, and one that argues for a conclusion steers that agent toward it.
 
 Every memory call takes these choices from you:
 
-- **Folder:** pass the `memory/` folder of the project you are working in as `cwd`, to save and to search. That folder selects the project's store. With any other folder, a search misses the project's notes and a save to the project lands outside its store.
-- **Store:** name `scope` on every `remember`, chosen for the note. Use `global` when the note applies whatever the project, such as an operator profile or an observation about a shared tool or skill. Use `project` when it is specific to the project. A `remember` that names no `scope` is refused in a project whose store is not set up yet.
-- **Source:** tag a `global` note `project:<name>`, with the name, in lower case, of the folder that holds the `memory/` folder you passed, such as `project:kaizen`, because tag filters match case exactly. Where a note came from is read from its memory branch, and every global note shares one, so the tag is the only record of its project.
+- **Folder:** pass the `memory/` folder of the project you are working in as `cwd`, to save and to search. That folder selects the project's store. With a folder outside it, a search misses the project's notes and a save to the project lands outside its store.
+- **Store:** name `scope` on every `remember`, chosen for the note. Use `global` when the note applies whatever the project, such as an operator profile or an observation about a shared tool or skill. Use `project` when it is specific to the project. In a project whose store is not set up yet, a `remember` that names no `scope` stops to ask, or fails.
+- **Source:** tag a `global` note `project:<name>`, with the name, in lower case, of the folder that holds the `memory/` folder you passed, such as `project:kaizen`, because tag filters match case exactly. Kaizen reads a note's project from this tag when it has one, and otherwise from the memory branch the note is on. Every global note is on the same branch, so without the tag its project is lost.
 
 ### Build the Lever
 
