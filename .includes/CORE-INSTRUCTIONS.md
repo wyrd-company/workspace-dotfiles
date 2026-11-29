@@ -33,7 +33,7 @@ Is there an app we can download that does it?
 
 Can we dispatch a thread to write a script or app to make it easier next time? This is especially true if what we did carries some risk. The cost of doing so has never been cheaper. The company pays for tokens whether we spend them or not.
 
-New tools should either be added to the appropriate skills, or if it is something we will use a lot, submit a PR to the ~/AGENTS.md so we always remember it exists. A tool forgotten is useless.
+A tool you build or adopt as your task's work is added, in the same pull request, to the appropriate skill, or, if it is something we will use a lot, to ~/AGENTS.md, so we always remember it exists. A tool forgotten is useless. A tool you come across during other work is a lesson: record it, as the Memory section says.
 
 Is it specific to a folder? Lets add an AGENTS.md there maybe?
 
