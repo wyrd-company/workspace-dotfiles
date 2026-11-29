@@ -1,4 +1,4 @@
-"""Render the Postplan credentials file without OpenBao or the Postplan service."""
+"""Write the Postplan credentials file without OpenBao or the Postplan service."""
 
 import json
 import os
@@ -12,7 +12,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 
 REPO = Path(__file__).resolve().parents[1]
-TEMPLATE = REPO / "private_dot_postplan/private_credentials.json.tmpl"
+SCRIPT = REPO / "run_after_postplan-credentials.sh"
 SYNTHETIC_KEY = 'syn"thetic\\key\n<postplan>'
 
 MOCK_BAO = r'''#!/usr/bin/env python3
@@ -34,11 +34,12 @@ print(json.dumps({"data": {"data": json.loads(raw)}}))
 
 
 class MeHandler(BaseHTTPRequestHandler):
-    """Answers GET /api/me when the bearer token is the synthetic key."""
+    """Answers GET /api/me for the bearer token the test planted."""
 
     def do_GET(self):
         self.server.requests.append({"path": self.path, "authorization": self.headers.get("Authorization")})
-        if self.path == "/api/me" and self.headers.get("Authorization") == "Bearer synthetic-key":
+        expected = getattr(self.server, "expected", None)
+        if self.path == "/api/me" and self.headers.get("Authorization") == f"Bearer {expected}":
             body = json.dumps({
                 "accountName": "Workspace",
                 "accountId": "acc_test",
@@ -59,7 +60,6 @@ class MeHandler(BaseHTTPRequestHandler):
         pass
 
 
-@unittest.skipUnless(shutil.which("chezmoi"), "chezmoi is not installed")
 class PostplanCredentialsTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory(prefix="postplan-test-")
@@ -70,12 +70,16 @@ class PostplanCredentialsTests(unittest.TestCase):
         bao.chmod(0o755)
         self.log = self.root / "calls"
         self.log.write_text("")
-        config = self.root / "chezmoi.yaml"
-        config.write_text("umask: 0o022\nvault:\n  command: bao\n")
+        self.home = self.root / "home"
+        self.home.mkdir()
         self.env = {key: value for key, value in os.environ.items() if not key.startswith(("BAO_", "VAULT_", "POSTPLAN_"))}
-        self.env.update(PATH=str(self.root) + os.pathsep + os.environ["PATH"], POSTPLAN_TEST_CALLS=str(self.log), HOME=str(self.root))
+        self.env.update(
+            PATH=str(self.root) + os.pathsep + os.environ["PATH"],
+            POSTPLAN_TEST_CALLS=str(self.log),
+            HOME=str(self.home),
+        )
 
-    def render(self, fields=None, deny=False):
+    def run_script(self, fields=None, deny=False):
         self.log.write_text("")
         settings = {}
         if fields is not None:
@@ -83,102 +87,130 @@ class PostplanCredentialsTests(unittest.TestCase):
         if deny:
             settings["POSTPLAN_TEST_DENY"] = "1"
         return subprocess.run(
-            ["chezmoi", "--config", str(self.root / "chezmoi.yaml"), "--source", str(REPO), "execute-template"],
-            input=TEMPLATE.read_text(),
+            ["bash", str(SCRIPT)],
             env={**self.env, **settings},
             text=True,
             capture_output=True,
             timeout=30,
         )
 
-    def test_writes_the_api_key_as_postplan_credentials_json(self):
-        result = self.render({"api_key": SYNTHETIC_KEY, "other": "ignored"})
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(json.loads(result.stdout), {"apiKey": SYNTHETIC_KEY})
-        self.assertTrue(result.stdout.endswith("\n"))
-        self.assertEqual(
-            [json.loads(line) for line in self.log.read_text().splitlines()],
-            [["kv", "get", "-format=json", "kv/workspace/postplan"]],
-        )
+    def credentials(self):
+        return self.home / ".postplan/credentials.json"
 
-    def test_empty_or_non_string_key_fails_without_writing_a_value(self):
-        for fields in ({}, {"api_key": ""}, {"api_key": 12345}, {"api_key": None}):
-            with self.subTest(fields=fields):
-                result = self.render(fields)
-                self.assertNotEqual(result.returncode, 0)
-                self.assertEqual(result.stdout, "")
-                self.assertIn("kv/workspace/postplan", result.stderr)
-                self.assertIn("docs/postplan.md", result.stderr)
-                self.assertNotIn("12345", result.stderr)
-
-    def test_denied_read_fails_before_a_file_is_written(self):
-        result = self.render(deny=True)
-        self.assertNotEqual(result.returncode, 0)
-        self.assertEqual(result.stdout, "")
-        self.assertIn("permission denied", result.stderr)
-
-    def test_apply_sets_private_modes_and_leaves_drafts_alone(self):
-        self.env["POSTPLAN_TEST_FIELDS"] = json.dumps({"api_key": SYNTHETIC_KEY})
-        destination = self.root / "home"
-        drafts = destination / ".postplan/drafts"
+    def test_writes_the_api_key_and_leaves_drafts_alone(self):
+        drafts = self.home / ".postplan/drafts"
         drafts.mkdir(parents=True)
         os.chmod(drafts.parent, 0o755)
         sentinel = drafts / "keep.txt"
         sentinel.write_text("keep\n")
-        command = [
-            "chezmoi",
-            "--config", str(self.root / "chezmoi.yaml"),
-            "--source", str(REPO),
-            "--destination", str(destination),
-            "--no-tty",
-            "apply",
-            "--force",
-            str(destination / ".postplan"),
-        ]
-        target = destination / ".postplan/credentials.json"
-        first = subprocess.run(command, env=self.env, text=True, capture_output=True, timeout=30)
-        self.assertEqual(first.returncode, 0, first.stderr)
+        result = self.run_script({"api_key": SYNTHETIC_KEY, "other": "ignored"})
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, "")
+        target = self.credentials()
         self.assertEqual(json.loads(target.read_text()), {"apiKey": SYNTHETIC_KEY})
         self.assertEqual(target.stat().st_mode & 0o777, 0o600)
         self.assertEqual(target.parent.stat().st_mode & 0o777, 0o700)
         self.assertEqual(sentinel.read_text(), "keep\n")
-        second = subprocess.run(command, env=self.env, text=True, capture_output=True, timeout=30)
-        self.assertEqual(second.returncode, 0, second.stderr)
+        self.assertEqual(
+            [json.loads(line) for line in self.log.read_text().splitlines()],
+            [["kv", "get", "-format=json", "kv/workspace/postplan"]],
+        )
+        again = self.run_script({"api_key": SYNTHETIC_KEY})
+        self.assertEqual(again.returncode, 0, again.stderr)
         self.assertEqual(json.loads(target.read_text()), {"apiKey": SYNTHETIC_KEY})
 
+    def test_replaces_a_key_postplan_wrote_without_a_prompt(self):
+        target = self.credentials()
+        target.parent.mkdir()
+        target.write_text('{"apiKey":"from-auth-set","updatedAt":"then"}\n')
+        result = self.run_script({"api_key": "from-vault"})
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, "")
+        self.assertEqual(json.loads(target.read_text()), {"apiKey": "from-vault"})
+
     def test_a_failed_read_does_not_replace_an_existing_credentials_file(self):
-        destination = self.root / "home"
-        target = destination / ".postplan/credentials.json"
-        target.parent.mkdir(parents=True)
+        target = self.credentials()
+        target.parent.mkdir()
         original = '{"apiKey":"leave-me"}\n'
         target.write_text(original)
-        command = [
-            "chezmoi",
-            "--config", str(self.root / "chezmoi.yaml"),
-            "--source", str(REPO),
-            "--destination", str(destination),
-            "--no-tty",
-            "apply",
-            "--force",
-            str(destination / ".postplan"),
-        ]
-        for settings in ({"POSTPLAN_TEST_FIELDS": json.dumps({"api_key": ""})}, {"POSTPLAN_TEST_DENY": "1"}):
-            with self.subTest(settings=settings):
-                result = subprocess.run(command, env={**self.env, **settings}, text=True, capture_output=True, timeout=30)
-                self.assertNotEqual(result.returncode, 0, result.stdout)
+        cases = (
+            {"fields": {}},
+            {"fields": {"api_key": ""}},
+            {"fields": {"api_key": 12345}},
+            {"fields": {"api_key": None}},
+            {"deny": True},
+        )
+        for case in cases:
+            with self.subTest(case=case):
+                result = self.run_script(fields=case.get("fields"), deny=case.get("deny", False))
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual(result.stdout, "")
                 self.assertEqual(target.read_text(), original)
-                self.assertNotIn("leave-me", result.stdout)
+                self.assertIn("kv/workspace/postplan", result.stderr)
+                self.assertIn("docs/postplan.md", result.stderr)
+                self.assertNotIn("12345", result.stderr)
                 self.assertNotIn("leave-me", result.stderr)
 
+    def chezmoi(self, *args, fields=None):
+        source = self.root / "source"
+        source.mkdir(exist_ok=True)
+        script = source / "run_after_postplan-credentials.sh"
+        if not script.exists():
+            shutil.copy(SCRIPT, script)
+            script.chmod(0o755)
+        config = self.root / "chezmoi.yaml"
+        config.write_text("umask: 0o022\n")
+        if fields is not None:
+            self.env["POSTPLAN_TEST_FIELDS"] = json.dumps(fields)
+        return subprocess.run(
+            [
+                "chezmoi",
+                "--config", str(config),
+                "--source", str(source),
+                "--destination", str(self.home),
+                "--persistent-state", str(self.root / "state.boltdb"),
+                "--cache", str(self.root / "cache"),
+                "--no-tty",
+                "--no-pager",
+                *args,
+            ],
+            env=self.env,
+            text=True,
+            capture_output=True,
+            timeout=30,
+        )
+
+    @unittest.skipUnless(shutil.which("chezmoi"), "chezmoi is not installed")
+    def test_unattended_apply_replaces_the_file_and_previews_omit_the_key(self):
+        target = self.credentials()
+        target.parent.mkdir()
+        target.write_text('{"apiKey":"from-auth-set"}\n')
+        preview = self.chezmoi("apply", "--dry-run", "--verbose", fields={"api_key": SYNTHETIC_KEY})
+        self.assertEqual(preview.returncode, 0, preview.stderr)
+        self.assertNotIn(SYNTHETIC_KEY, preview.stdout)
+        self.assertNotIn(SYNTHETIC_KEY, preview.stderr)
+        self.assertEqual(target.read_text(), '{"apiKey":"from-auth-set"}\n')
+        self.assertEqual(self.log.read_text(), "")
+        diff = self.chezmoi("diff", fields={"api_key": SYNTHETIC_KEY})
+        self.assertEqual(diff.returncode, 0, diff.stderr)
+        self.assertNotIn(SYNTHETIC_KEY, diff.stdout)
+        self.assertNotIn(SYNTHETIC_KEY, diff.stderr)
+        self.assertEqual(self.log.read_text(), "")
+        apply = self.chezmoi(
+            "apply",
+            "--source-path",
+            str(self.root / "source/run_after_postplan-credentials.sh"),
+            fields={"api_key": SYNTHETIC_KEY},
+        )
+        self.assertEqual(apply.returncode, 0, apply.stderr)
+        self.assertNotIn(SYNTHETIC_KEY, apply.stdout)
+        self.assertNotIn(SYNTHETIC_KEY, apply.stderr)
+        self.assertEqual(json.loads(target.read_text()), {"apiKey": SYNTHETIC_KEY})
+
     @unittest.skipUnless(shutil.which("postplan"), "postplan is not installed")
-    def test_postplan_whoami_reads_the_rendered_file(self):
-        result = self.render({"api_key": "synthetic-key"})
+    def test_whoami_uses_the_file_unless_the_environment_overrides_it(self):
+        result = self.run_script({"api_key": "synthetic-key"})
         self.assertEqual(result.returncode, 0, result.stderr)
-        home = self.root / "home"
-        path = home / ".postplan/credentials.json"
-        path.parent.mkdir(parents=True, mode=0o700)
-        path.write_text(result.stdout)
-        path.chmod(0o600)
         server = ThreadingHTTPServer(("127.0.0.1", 0), MeHandler)
         server.requests = []
         thread = threading.Thread(target=server.serve_forever, daemon=True)
@@ -190,18 +222,30 @@ class PostplanCredentialsTests(unittest.TestCase):
 
         self.addCleanup(stop_server)
         port = server.server_address[1]
-        whoami = subprocess.run(
-            ["postplan", "whoami"],
-            env={**self.env, "HOME": str(home), "POSTPLAN_API_URL": f"http://127.0.0.1:{port}"},
-            text=True,
-            capture_output=True,
-            timeout=30,
-        )
-        self.assertEqual(whoami.returncode, 0, whoami.stderr)
-        self.assertIn("Account: Workspace (acc_test)", whoami.stdout)
+        url = f"http://127.0.0.1:{port}"
+
+        def whoami(extra):
+            server.requests.clear()
+            return subprocess.run(
+                ["postplan", "whoami"],
+                env={**self.env, "HOME": str(self.home), "POSTPLAN_API_URL": url, **extra},
+                text=True,
+                capture_output=True,
+                timeout=30,
+            )
+
+        server.expected = "synthetic-key"
+        from_file = whoami({})
+        self.assertEqual(from_file.returncode, 0, from_file.stderr)
+        self.assertIn("Account: Workspace (acc_test)", from_file.stdout)
+        self.assertNotIn("synthetic-key", from_file.stdout)
         self.assertEqual(server.requests, [{"path": "/api/me", "authorization": "Bearer synthetic-key"}])
-        self.assertNotIn("synthetic-key", whoami.stdout)
-        self.assertNotIn("synthetic-key", whoami.stderr)
+
+        server.expected = "from-environment"
+        from_env = whoami({"POSTPLAN_API_KEY": "from-environment"})
+        self.assertEqual(from_env.returncode, 0, from_env.stderr)
+        self.assertNotIn("from-environment", from_env.stdout)
+        self.assertEqual(server.requests, [{"path": "/api/me", "authorization": "Bearer from-environment"}])
 
 
 if __name__ == "__main__":

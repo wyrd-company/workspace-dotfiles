@@ -191,6 +191,7 @@ The `boat` wrapper reads the Boat API key at `kv/workspace/boat`, field `api_key
 
 ## Postplan
 
-chezmoi writes Postplan's API key into `~/.postplan/credentials.json` when it applies, from `kv/workspace/postplan`,
-field `api_key`. Postplan has no OpenBao credential helper, so this file is the program's own credential store.
-See [postplan.md](postplan.md) for the file, the policy grant and how to check it.
+`run_after_postplan-credentials.sh` writes Postplan's API key into `~/.postplan/credentials.json` on every chezmoi
+apply, from `kv/workspace/postplan`, field `api_key`. The script reads the key when it runs. Postplan has no OpenBao
+credential helper, so this file is the program's own credential store. See [postplan.md](postplan.md) for the file,
+the policy grant and how to check it.
