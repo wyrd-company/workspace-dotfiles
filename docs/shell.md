@@ -21,11 +21,6 @@ byte when there is nothing to change. This is the same approach as the Codex and
 A file with an unbalanced marker, or with one kind of block crossing or inside the other, is left unchanged with a
 warning, rather than losing everything after the marker.
 
-## Adding shell integration
-
-Add a file to `dot_config/shell/rc.d/`, named `<tool>.sh`. `~/.config/shell/rc.sh` sources every `rc.d/*.sh` into
-interactive bash and zsh, so the file must work in both: functions, aliases, completions and variables for
-interactive use. Anything scripts and agents need belongs on `PATH` instead, in `dot_local/bin/`, because
-non-interactive shells read no rc file.
+See [Adding shell integration](shell-integration.md) for tool snippets.
 
 Tests: `python3 -m unittest tests.test_shell_rc`.
