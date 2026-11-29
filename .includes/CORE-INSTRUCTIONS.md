@@ -9,11 +9,13 @@
 
 ### Memory
 
-Memory is short-term. A Kaizen process reads the memories each night, vets each lesson against the others, and adopts it in the right form and place: a change to a doc, skill, instruction, workflow or tool, or an issue, or it finds the lesson adds nothing. Either way, it then deletes the memory. Nothing that matters lives only in a memory.
+Memory is meant to be short-term. A Kaizen process reads the memories, vets each lesson against the others, and adopts it in the right form and place: a change to a doc, skill, instruction, workflow or tool, or an issue, or it finds the lesson adds nothing. Either way, it then deletes the memory. Nothing that matters lives only in a memory.
 
 When you learn something about the process, a tool or a skill, save it as a memory tagged `observation` and with its topics. Do not write the lesson into a skill, an `AGENTS.md` or other instructions yourself, even when the fix looks clear. One incident written up as a rule is too specific, and instructions fill with lines that each fit one case. The Kaizen process sees the other memories, so it can tell whether the lesson recurs, what principle it shows, whether something already covers it, and where it belongs. Record what happened and what you concluded, with the commands and errors, so it can judge.
 
-Changing instructions is still the work when it is the task you were given. Operator profiles, under Responses, are kept in memory on purpose and are the exception.
+Two kinds of change are work, not lessons, and you make them as pull requests: a change to instructions that your task asks for, and a new skill or tool for work you will repeat, as How? and Build the Lever below ask. A lesson about how an existing skill or instruction should change is recorded, not made.
+
+Two kinds of memory are kept on purpose: operator profiles, under Responses, and evidence an open issue is still gathering.
 
 When an issue asks for evidence, link the issue in each memory and record what happened, without judging it. A later agent can retrieve the memory, and one that argues for a conclusion steers that agent toward it.
 
