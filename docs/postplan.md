@@ -54,12 +54,13 @@ unset key
 ## Checking
 
 ```bash
-chezmoi apply --source-path ~/.local/share/chezmoi/run_after_postplan-credentials.sh
-env -u POSTPLAN_API_KEY postplan whoami
+chezmoi apply --source-path ~/.local/share/chezmoi/run_after_postplan-credentials.sh &&
+  env -u POSTPLAN_API_KEY postplan whoami
 ```
 
-`whoami` prints the account and the key's name. It does not print the key. Unset `POSTPLAN_API_KEY` first. When that
-variable is set, `whoami` checks the variable and not the file. Before the grant above is on the binding, the script
-fails with a permission error for `kv/workspace/postplan` and leaves the installed file as it was.
+`whoami` runs only when that apply exits zero. It prints the account and the key's name. It does not print the key.
+The command unsets `POSTPLAN_API_KEY` for `whoami`. When that variable is set, `whoami` checks the variable instead of
+the file. Before the grant above is on the binding, the apply fails with a permission error for `kv/workspace/postplan`,
+leaves the installed file as it was, and stops before `whoami`.
 
 Tests: `python3 -m unittest tests.test_postplan`.
