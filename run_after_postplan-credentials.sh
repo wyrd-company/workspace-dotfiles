@@ -50,6 +50,7 @@ fi
 rm -f "$raw"
 
 if [ -f "$dest" ] && cmp -s "$tmp" "$dest"; then
+  chmod 600 "$dest"
   rm -f "$tmp"
   trap - EXIT
   exit 0

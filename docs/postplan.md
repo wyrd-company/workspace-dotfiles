@@ -6,7 +6,8 @@
 ## API key
 
 `run_after_postplan-credentials.sh` writes `~/.postplan/credentials.json` on every `chezmoi apply`, including the
-unattended `chezmoi update --init`. The file is mode 0600, in a mode 0700 `~/.postplan`. It has one field, `apiKey`,
+unattended `chezmoi update --init`. A successful run leaves the file at mode 0600 and the directory at mode 0700,
+including when the contents already match. It has one field, `apiKey`,
 read from OpenBao when the script runs:
 
 | Path | Field |

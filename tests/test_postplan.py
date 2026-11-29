@@ -119,6 +119,20 @@ class PostplanCredentialsTests(unittest.TestCase):
         self.assertEqual(again.returncode, 0, again.stderr)
         self.assertEqual(json.loads(target.read_text()), {"apiKey": SYNTHETIC_KEY})
 
+    def test_a_matching_file_is_forced_back_to_mode_0600(self):
+        first = self.run_script({"api_key": "synthetic-key"})
+        self.assertEqual(first.returncode, 0, first.stderr)
+        target = self.credentials()
+        os.chmod(target, 0o644)
+        os.chmod(target.parent, 0o755)
+        again = self.run_script({"api_key": "synthetic-key"})
+        self.assertEqual(again.returncode, 0, again.stderr)
+        self.assertEqual(again.stdout, "")
+        self.assertNotIn("synthetic-key", again.stderr)
+        self.assertEqual(target.stat().st_mode & 0o777, 0o600)
+        self.assertEqual(target.parent.stat().st_mode & 0o777, 0o700)
+        self.assertEqual(json.loads(target.read_text()), {"apiKey": "synthetic-key"})
+
     def test_replaces_a_key_postplan_wrote_without_a_prompt(self):
         target = self.credentials()
         target.parent.mkdir()
