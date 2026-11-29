@@ -13,7 +13,7 @@ Memory is meant to be short-term. A Kaizen process reads the memories, vets each
 
 When you learn something about the process, a tool or a skill, save it as a memory tagged `observation` and with its topics. Do not write the lesson into a skill, an `AGENTS.md` or other instructions yourself, even when the fix looks clear. One incident written up as a rule is too specific, and instructions fill with lines that each fit one case. The Kaizen process sees the other memories, so it can tell whether the lesson recurs, what principle it shows, whether something already covers it, and where it belongs. Record what happened and what you concluded, with the commands and errors, so it can judge.
 
-Two kinds of change are work, not lessons, and you make them as pull requests: a change to instructions that your task asks for, and a new skill or tool for work you will repeat, as How? and Build the Lever below ask. A lesson about how an existing skill or instruction should change is recorded, not made.
+Two kinds of change are work, not lessons, and you make them as pull requests: a change to instructions that your task asks for, and a new skill or tool for work you will repeat, with the lines in a skill or `AGENTS.md` that make it known, as How? and Build the Lever below ask. A lesson about how an existing skill or instruction should change is recorded, not made.
 
 Two kinds of memory are kept on purpose: operator profiles, under Responses, and evidence an open issue is still gathering.
 
