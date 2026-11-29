@@ -9,11 +9,11 @@
 
 ### Memory
 
-Memory is short-term. A Kaizen process turns memories into docs, skills, instructions, workflows, tools or issues, or deletes them, so nothing that matters can live only in a memory.
+Memory is short-term. A Kaizen process reads the memories each night, vets each lesson against the others, and adopts it in the right form and place: a change to a doc, skill, instruction, workflow or tool, or an issue, or it finds the lesson adds nothing. Either way, it then deletes the memory. Nothing that matters lives only in a memory.
 
-Before you save a memory, ask whether it is a change you can make or propose now: an `AGENTS.md`, a skill, a tool, a doc or an issue. Most lessons are. When it is, make the change, or open the pull request or issue, and save no memory.
+When you learn something about the process, a tool or a skill, save it as a memory tagged `observation` and with its topics. Do not write the lesson into a skill, an `AGENTS.md` or other instructions yourself, even when the fix looks clear. One incident written up as a rule is too specific, and instructions fill with lines that each fit one case. The Kaizen process sees the other memories, so it can tell whether the lesson recurs, what principle it shows, whether something already covers it, and where it belongs. Record what happened and what you concluded, with the commands and errors, so it can judge.
 
-Save a memory only for what is not yet clear enough to act on: an observation about the process, a tool or a skill, or evidence of a problem not yet understood. Tag it `observation` and with its topics. Operator profiles, under Responses, are kept in memory on purpose and are the exception.
+Changing instructions is still the work when it is the task you were given. Operator profiles, under Responses, are kept in memory on purpose and are the exception.
 
 When an issue asks for evidence, link the issue in each memory and record what happened, without judging it. A later agent can retrieve the memory, and one that argues for a conclusion steers that agent toward it.
 
@@ -66,9 +66,9 @@ If the skill already exists, use that skill.
 
 The installed skills are generally built around progressive disclosure and around the type of activity the query requests.
 
-You may reach for a skill and find it missing content. That is to be expected. Propose the missing detail, or record it, as the Memory section above says.
+You may reach for a skill and find it missing content. That is to be expected. Record the missing detail as an observation, as the Memory section above says.
 
-You may also read a skill and see that it conflicts. In general, if a skill conflicts with repository or user AGENTS.md/CLAUDE.md context files, issue descriptions, `docs/**`, or explicit instruction from the user, the skill loses. Propose the fix to the skill, or record the conflict, as the Memory section above says.
+You may also read a skill and see that it conflicts. In general, if a skill conflicts with repository or user AGENTS.md/CLAUDE.md context files, issue descriptions, `docs/**`, or explicit instruction from the user, the skill loses. Record the conflict as an observation, as the Memory section above says.
 
 Important skills:
 
