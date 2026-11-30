@@ -1,6 +1,7 @@
 """The gh shim mints an App token for Grok and Antigravity, and leaves other calls alone.
 
-A fake gh records the calls. Nothing here reaches GitHub or OpenBao.
+A fake gh records the calls. Nothing here reaches GitHub or OpenBao. Which App each harness maps to is
+workspace-ansible's GitHub App map (its tests/github-apps.sh); the link to it is in test_gh_identity.py.
 """
 
 import os
@@ -13,7 +14,6 @@ import unittest
 
 REPO = Path(__file__).resolve().parents[1]
 SHIM = REPO / "dot_local/bin/executable_gh"
-CONFIG = REPO / "dot_config/gh-vault-agent-app-token/config.yml"
 MARKERS = (
     "GH_LOGIN", "CLAUDECODE", "CODEX_THREAD_ID", "CURSOR_AGENT", "PI_CODING_AGENT",
     "COPILOT_CLI", "ANTIGRAVITY_AGENT", "GROK_AGENT",
@@ -59,11 +59,6 @@ class GhShimTests(unittest.TestCase):
         result = subprocess.run(["bash", str(SHIM), *args], env=env, capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stderr)
         return self.log.read_text().splitlines() if self.log.exists() else []
-
-    def test_config_maps_grok_and_antigravity(self):
-        text = CONFIG.read_text()
-        self.assertIn("grok: wyrd-grok[bot]", text)
-        self.assertIn("antigravity: wyrd-gemini[bot]", text)
 
     def test_grok_and_antigravity_mint_and_a_plain_call_does_not(self):
         for marker in ("GROK_AGENT", "ANTIGRAVITY_AGENT"):

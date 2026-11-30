@@ -1,0 +1,9 @@
+# Files workspace-ansible renders that the gh token setup reads (docs/vault.md#github-app-tokens):
+# - config: the GitHub Apps of this workspace's organisation, the entry for `org` in workspace-ansible's
+#   github_apps map. ~/.config/gh-vault-agent-app-token/config.yml links to it, and each harness's
+#   "Your `gh` identity" instruction is rendered from it.
+# - workspace_config: the workspace options, for `org`.
+# Tests point them at scratch files; a fork changes its Apps in workspace-ansible, not here.
+gh_app_token:
+  config: /etc/gh-vault-agent-app-token/config.yml
+  workspace_config: /etc/workspace/config.yml
