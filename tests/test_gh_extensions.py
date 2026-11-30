@@ -65,11 +65,11 @@ class GhExtensionsTests(unittest.TestCase):
         script.write_text(result.stdout)
         return script
 
-    def run_script(self, script):
+    def run_script(self, script, **extra):
         # As workspace-ansible's "Apply dotfiles" runs it on a fork: the automation App, the fork as owner
         base = {k: v for k, v in os.environ.items() if k not in ("GH_REPO", "GH_OWNER", "GH_LOGIN")}
         env = {**base, "HOME": str(self.home), "FAKE_GH_LOG": str(self.log), "FORK_ORG": "acme",
-               "GH_LOGIN": "acme-automation[bot]", "GH_OWNER": "acme"}
+               "GH_LOGIN": "acme-automation[bot]", "GH_OWNER": "acme", **extra}
         return subprocess.run(["bash", str(script)], env=env, text=True, capture_output=True, timeout=60)
 
     def installs(self):
@@ -85,9 +85,16 @@ class GhExtensionsTests(unittest.TestCase):
              ("yuler/gh-download", "seachicken/gh-poi", "agynio/gh-pr-review", "github/gh-stack")],
         )
 
+    def test_an_inherited_GH_REPO_in_another_organisation_is_replaced(self):
+        self.workspace.write_text("org: acme\nupstream_org: wyrd-company\n")
+        result = self.run_script(self.render(), GH_REPO="wyrd-company/workspace-dotfiles")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.installs()[0], "extension install yuler/gh-download owner=acme")
+        self.assertEqual(len(self.installs()), len(EXTENSIONS))
+
     def test_without_the_workspace_options_org_comes_from_ORG(self):
         script = self.render(ORG="acme")
-        self.assertIn('export GH_REPO="${GH_REPO:-acme/workspace-dotfiles}"', script.read_text())
+        self.assertIn('export GH_REPO="acme/workspace-dotfiles"', script.read_text())
         result = self.run_script(script)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(len(self.installs()), len(EXTENSIONS))

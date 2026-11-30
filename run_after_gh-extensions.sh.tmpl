@@ -16,8 +16,9 @@ set -e
 # use their app there: the token extension takes the owner from GH_REPO before GH_OWNER,
 # and on a fork the Apps are installed only in its own organisation. A human's calls
 # pass through the shim and use their own gh login; extension commands ignore GH_REPO.
+# Set, not defaulted: a GH_REPO inherited from the caller may name another organisation.
 {{ if regexMatch "^[A-Za-z0-9-]+$" $org -}}
-export GH_REPO="${GH_REPO:-{{ $org }}/workspace-dotfiles}"
+export GH_REPO="{{ $org }}/workspace-dotfiles"
 {{ else -}}
 # No workspace organisation was found when this was rendered: the owner comes from GH_OWNER or GH_REPO.
 {{ end -}}

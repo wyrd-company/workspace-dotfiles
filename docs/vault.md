@@ -50,7 +50,7 @@ Which Apps those are depends on the workspace's organisation. They come from one
 
 Until workspace-ansible has rendered the map, `.chezmoiignore` leaves `~/.config/gh-vault-agent-app-token/config.yml` alone, so a dotfiles update that runs before `ansible-sync` keeps a config that works, and the identity instructions are read from that file. A home without either gets no config, and its instructions say the map is missing.
 
-`run_after_gh-extensions.sh.tmpl` installs and upgrades the other gh extensions through the shim. It names `<org>/workspace-dotfiles` as `GH_REPO`, with `<org>` from `/etc/workspace/config.yml`, else `$ORG`, because the extension takes the installation owner from `GH_REPO` before `GH_OWNER` and a fork's Apps are installed only in its own organisation.
+`run_after_gh-extensions.sh.tmpl` installs and upgrades the other gh extensions through the shim. It sets `GH_REPO` to `<org>/workspace-dotfiles`, replacing any the caller set, with `<org>` from `/etc/workspace/config.yml`, else `$ORG`, because the extension takes the installation owner from `GH_REPO` before `GH_OWNER` and a fork's Apps are installed only in its own organisation.
 
 Automation (workspace-ansible, Dagu, and `git automation`, which project-template hooks use) uses git over HTTPS as the organisation's automation App (`automation` in the map), with this as its credential helper; humans and agents use SSH through `git <handle>`. Every workspace binding must select a Wyrwood policy that can sign with the automation App's Transit key; for Wyrd's workspaces:
 
