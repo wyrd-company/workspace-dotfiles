@@ -48,6 +48,10 @@ KV v2 ACL paths include `data/`; the `bao kv` and chezmoi paths do not. No `sys/
 
 Which Apps those are depends on the workspace's organisation. They come from one map keyed by organisation, `github_apps` in workspace-ansible's `vars/github_apps.yml` (its `docs/github-apps.md`; a fork sets its own entry in workspace-ansible's `fork/vars.yml`). workspace-ansible renders the entry for `org` to `/etc/gh-vault-agent-app-token/config.yml`. Here, `~/.config/gh-vault-agent-app-token/config.yml` is a link to that file (`dot_config/gh-vault-agent-app-token/symlink_config.yml.tmpl`), and `.chezmoitemplates/gh-identity.md` renders each harness's "Your `gh` identity is ..." instruction from it. The paths are in `.chezmoidata/gh-app-token.yml`. A harness the entry has no App for is told so in its instructions, and its `gh` calls stop with the extension's error; it is never given another organisation's App.
 
+Until workspace-ansible has rendered the map, `.chezmoiignore` leaves `~/.config/gh-vault-agent-app-token/config.yml` alone, so a dotfiles update that runs before `ansible-sync` keeps a config that works, and the identity instructions are read from that file. A home without either gets no config, and its instructions say the map is missing.
+
+`run_after_gh-extensions.sh.tmpl` installs and upgrades the other gh extensions through the shim. It names `<org>/workspace-dotfiles` as `GH_REPO`, with `<org>` from `/etc/workspace/config.yml`, else `$ORG`, because the extension takes the installation owner from `GH_REPO` before `GH_OWNER` and a fork's Apps are installed only in its own organisation.
+
 Automation (workspace-ansible, Dagu, and `git automation`, which project-template hooks use) uses git over HTTPS as the organisation's automation App (`automation` in the map), with this as its credential helper; humans and agents use SSH through `git <handle>`. Every workspace binding must select a Wyrwood policy that can sign with the automation App's Transit key; for Wyrd's workspaces:
 
 ```hcl
