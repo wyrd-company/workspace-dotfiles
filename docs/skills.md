@@ -14,7 +14,7 @@ published view, including through Claude's links into it.
 
 | Path | Purpose |
 | --- | --- |
-| `~/.local/share/skills/base/` | Writable clone of [wyrd-company/skills](https://github.com/wyrd-company/skills), kept on clean `main`; make skill PRs from worktrees of this clone. |
+| `~/.local/share/skills/base/` | Writable clone of [wyrd-company/skills](https://github.com/wyrd-company/skills) (the workspace's own fork on a [fork](#the-clone-url)), kept on clean `main`; make skill PRs from worktrees of this clone. |
 | `~/.local/share/skills/generated/skills` | Builder-managed output symlink and sibling generation directories; used only to prepare the published copy. |
 | `~/.agents/skills/` | Real directory of copied skill files, read by Codex and Pi. No symlinks within the view. |
 | `~/.claude/skills/<name>` | Per-skill links to the absolute `~/.agents/skills/<name>` path, read by Claude Code. |
@@ -34,6 +34,15 @@ left where they are. A private skill with the same name as a published skill is
 refused before the build. The original Claude view is copied once to
 `~/.claude/skills.before-sync` before any migration changes. Later syncs retain
 that backup and preserve private edits in the current directory.
+
+## The clone URL
+
+The first sync clones `https://github.com/<org>/skills.git`. `<org>` is `org` from
+`/etc/workspace/config.yml`, so a workspace on forks clones its own fork of `skills`.
+Without that file the command uses `$ORG`, which the devcontainer exports, and without
+either it uses `wyrd-company`. The file comes before `$ORG` because the Dagu dotfiles
+update does not pass `ORG` on to its steps. A clone that exists keeps its own `origin`:
+a change of `org` does not move it.
 
 ## Building
 

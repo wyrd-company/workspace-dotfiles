@@ -6,13 +6,36 @@ import fcntl
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
 import tempfile
 
 
-URL = "https://github.com/wyrd-company/skills.git"
+WORKSPACE_CONFIG = Path("/etc/workspace/config.yml")
+DEFAULT_ORG = "wyrd-company"
+
+
+def workspace_org(config=None):
+    """The owner of the skills repository: the workspace's `org`, else $ORG, else Wyrd's.
+
+    The config file comes first: a Dagu run of the dotfiles update does not pass ORG on to
+    its steps. `org` is a single flat key, so it is read without a YAML parser.
+    """
+    config = WORKSPACE_CONFIG if config is None else config
+    candidates = []
+    try:
+        for line in config.read_text().splitlines():
+            if line.startswith("org:"):
+                candidates.append(line[4:].split("#")[0].strip().strip("\"'"))
+    except OSError:
+        pass
+    candidates.append(os.environ.get("ORG", ""))
+    return next((c for c in candidates if re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9-]*", c)), DEFAULT_ORG)
+
+
+URL = f"https://github.com/{workspace_org()}/skills.git"
 # Operator option A: .skills avoids a project repository named skills.
 # https://github.com/wyrd-company/skills/issues/27 (workspace overlay stays /skills).
 PROJECT_OVERLAY = ".skills"

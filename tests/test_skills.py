@@ -547,6 +547,43 @@ class SkillsTests(SkillsFixture):
         self.assertIn("skills sync failed", result.stderr)
 
 
+class WorkspaceOrgTests(unittest.TestCase):
+    """The skills clone URL follows the workspace's org, and keeps Wyrd's as the default."""
+
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory(prefix="skills-org-")
+        self.addCleanup(self.temp.cleanup)
+        self.config = Path(self.temp.name) / "config.yml"
+
+    def org(self, text=None, env=None):
+        if text is not None:
+            self.config.write_text(text)
+        with patch.dict(os.environ, {}, clear=True):
+            os.environ.update(env or {})
+            return SYNC.workspace_org(self.config)
+
+    def test_org_comes_from_the_workspace_config(self):
+        self.assertEqual(self.org("name: Kaizen\norg: acme-fork\nupstream_org: wyrd-company\n"), "acme-fork")
+        self.assertEqual(self.org('org: "acme-fork"  # the fork\n'), "acme-fork")
+
+    def test_config_wins_over_environment(self):
+        self.assertEqual(self.org("org: acme-fork\n", {"ORG": "other"}), "acme-fork")
+
+    def test_environment_is_used_without_a_config(self):
+        self.assertEqual(self.org(env={"ORG": "acme-fork"}), "acme-fork")
+        self.assertEqual(self.org("name: Kaizen\nupstream_org: wyrd-company\n", {"ORG": "acme-fork"}), "acme-fork")
+
+    def test_default_without_config_or_environment_or_with_a_bad_value(self):
+        self.assertEqual(self.org(env={}), "wyrd-company")
+        self.assertEqual(self.org('org: ""\n'), "wyrd-company")
+        self.assertEqual(self.org("org: a/b c\n", {"ORG": "x y"}), "wyrd-company")
+
+    def test_url_uses_the_org(self):
+        self.assertEqual(f"https://github.com/{self.org('org: acme-fork')}/skills.git",
+                         "https://github.com/acme-fork/skills.git")
+        self.assertEqual(SYNC.URL, f"https://github.com/{SYNC.workspace_org()}/skills.git")
+
+
 @unittest.skipUnless(os.environ.get("SKILLS_TEST_BASE"), "set SKILLS_TEST_BASE for real builder proof")
 class RealBuilderTests(SkillsFixture):
     def setUp(self):
