@@ -1,6 +1,6 @@
 {{ template "instructions.md" . }}
 <antigravity-instructions>
-- Your `gh` identity is `wyrd-gemini[bot]`: the `gh` shim mints a GitHub App installation token for it on every call. If `gh` fails to authenticate, report it; do not log in another way.
+{{ template "gh-identity.md" (dict "harness" "antigravity" "data" .) }}
 - GitHub PRs
     - DO NOT use `[gemini]` or `[antigravity]` in PR titles (your `gh` login already identifies you).
 </antigravity-instructions>

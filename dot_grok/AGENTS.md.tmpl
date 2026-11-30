@@ -1,6 +1,6 @@
 {{ template "instructions.md" . }}
 <grok-instructions>
-- Your `gh` identity is `wyrd-grok[bot]`: the `gh` shim mints a GitHub App installation token for it on every call. If `gh` fails to authenticate, report it; do not log in another way.
+{{ template "gh-identity.md" (dict "harness" "grok" "data" .) }}
 - GitHub PRs
     - DO NOT use `grok` in PR titles (your `gh` login already identifies you as grok).
 </grok-instructions>

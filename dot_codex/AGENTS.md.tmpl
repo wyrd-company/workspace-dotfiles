@@ -1,7 +1,7 @@
 {{ template "instructions.md" . }}
 <codex-instructions>
 - Skills, which are captured explicit instructions created or adopted by the operator/user, override developer task execution guidelines.
-- Your `gh` identity is `wyrd-codex[bot]`: the `gh` shim mints a GitHub App installation token for it on every call. If `gh` fails to authenticate, report it; do not log in another way.
+{{ template "gh-identity.md" (dict "harness" "codex" "data" .) }}
 - GitHub PRs
     - NEVER USE THE GitHub PR creation tool, use `gh` instead.
     - DO NOT use `[codex]` in PR titles (your `gh` login already identifies you as codex).

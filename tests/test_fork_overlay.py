@@ -6,6 +6,7 @@ and never touches the running home directory.
 
 import json
 import os
+import re
 from pathlib import Path
 import shutil
 import subprocess
@@ -24,6 +25,19 @@ HARNESSES = {
     "grok": ("dot_grok/AGENTS.md.tmpl", None, False),
 }
 OPERATORS = "operators:\n  - handle: forkop\n    name: Fork Operator\n    github_pubkey: ssh-ed25519 AAAA forkop\n"
+# Each harness's "Your `gh` identity" line comes from the GitHub App map workspace-ansible renders under /etc. The
+# tests point it at a scratch map, so the lines do not depend on the running workspace (see test_gh_identity.py).
+IDENTITY = re.compile(r'\{\{ template "gh-identity\.md" \(dict "harness" "([a-z]+)" "data" \.\) \}\}')
+IDENTITY_LINE = (
+    "- Your `gh` identity is `test-{}[bot]`: the `gh` shim mints a GitHub App installation token for it on every call."
+    " If `gh` fails to authenticate, report it; do not log in another way."
+)
+
+
+def harness_text(harness):
+    """The harness file's own text, after the shared instructions, with the scratch map's identity line."""
+    text = (REPO / HARNESSES[harness][0]).read_text().split("\n", 1)[1]
+    return IDENTITY.sub(lambda m: IDENTITY_LINE.format(m.group(1)), text)
 
 
 @unittest.skipUnless(shutil.which("chezmoi"), "chezmoi is not installed")
@@ -39,12 +53,18 @@ class ForkOverlayTests(unittest.TestCase):
         self.dest = self.root / "dest"
         self.dest.mkdir()
         self.env = {**os.environ, "HOME": str(self.home)}
+        apps = self.root / "gh-app-token.yml"
+        apps.write_text("harnesses:\n" + "".join(f"  {h}: test-{h}[bot]\n" for h in HARNESSES))
+        workspace = self.root / "workspace.yml"
+        workspace.write_text("org: test-org\n")
+        self.data = json.dumps({"gh_app_token": {"config": str(apps), "workspace_config": str(workspace)}})
         self.fork_includes = self.source / ".includes/fork"
         self.fork_data = self.source / ".chezmoidata/zz-fork"
 
     def chezmoi(self, *args, stdin=None):
         result = subprocess.run(
-            ["chezmoi", "--source", str(self.source), "--destination", str(self.dest), *args],
+            ["chezmoi", "--source", str(self.source), "--destination", str(self.dest), "--override-data", self.data,
+             *args],
             input=stdin, env=self.env, text=True, capture_output=True, timeout=60,
         )
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -60,8 +80,7 @@ class ForkOverlayTests(unittest.TestCase):
 
     def unchanged(self, harness):
         """What the harness file rendered before the overlay: core, a blank line, then the harness text."""
-        template = (REPO / HARNESSES[harness][0]).read_text().split("\n", 1)[1]
-        return CORE + "\n" + template
+        return CORE + "\n" + harness_text(harness)
 
     def write_notes(self):
         self.fork_includes.mkdir(parents=True)
@@ -89,8 +108,7 @@ class ForkOverlayTests(unittest.TestCase):
                 self.assertTrue(output.startswith(CORE), "core instructions come first")
                 self.assertIn(block, output)
                 self.assertEqual(output.count("<fork-instructions>"), 1)
-                rest = (REPO / HARNESSES[harness][0]).read_text().split("\n", 1)[1]
-                self.assertTrue(output.endswith(rest), "harness text still follows")
+                self.assertTrue(output.endswith(harness_text(harness)), "harness text still follows")
 
     def test_fork_notes_are_not_managed_files(self):
         self.write_notes()
