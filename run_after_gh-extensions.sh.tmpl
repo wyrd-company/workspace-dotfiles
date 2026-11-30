@@ -1,3 +1,9 @@
+{{- /* The workspace's organisation: `org` in the workspace options, else $ORG, as `skills` reads it. */ -}}
+{{- $org := "" -}}
+{{- if stat .gh_app_token.workspace_config -}}
+{{-   $org = get (include .gh_app_token.workspace_config | fromYaml) "org" | default "" -}}
+{{- end -}}
+{{- $org = $org | default (env "ORG") -}}
 #!/bin/bash
 # Runs on every apply: installs missing extensions and upgrades the rest.
 # ~/.local/share/gh/extensions is a shared cache mount, so most runs only upgrade.
@@ -6,9 +12,15 @@
 set -e
 # An agent's calls go through the gh shim, which mints its GitHub App token for the
 # owner of a repository and stops when it has none, as from the home directory where
-# chezmoi runs this. Name this repository so agents use their app. A human's calls
+# chezmoi runs this. Name this repository, in the workspace's organisation, so agents
+# use their app there: the token extension takes the owner from GH_REPO before GH_OWNER,
+# and on a fork the Apps are installed only in its own organisation. A human's calls
 # pass through the shim and use their own gh login; extension commands ignore GH_REPO.
-export GH_REPO="${GH_REPO:-wyrd-company/workspace-dotfiles}"
+{{ if regexMatch "^[A-Za-z0-9-]+$" $org -}}
+export GH_REPO="${GH_REPO:-{{ $org }}/workspace-dotfiles}"
+{{ else -}}
+# No workspace organisation was found when this was rendered: the owner comes from GH_OWNER or GH_REPO.
+{{ end -}}
 gh="$HOME/.local/bin/gh"
 dir="$HOME/.local/share/gh/extensions"
 for ext in \
