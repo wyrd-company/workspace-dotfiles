@@ -35,6 +35,15 @@ deck:
   default_channel: wyrdbot/1287000000000000002
 ```
 
+## GitHub Apps: in workspace-ansible, not here
+
+The GitHub Apps agents act as, and so each harness's "Your `gh` identity" line, come from workspace-ansible's
+GitHub App map, keyed by organisation. A fork sets its own organisation's entry in workspace-ansible's
+`fork/vars.yml` (its `docs/fork-overlay.md`), and nothing here: the dotfiles read the entry workspace-ansible
+renders for `org` from `/etc/gh-vault-agent-app-token/config.yml` (`docs/vault.md`). Upstream's Apps are never
+used in a fork, and a harness the fork has no App for is told so in its instructions. Do not override
+`gh_app_token` in `.chezmoidata/zz-fork/`; its paths are where workspace-ansible writes.
+
 ## Instructions: `.includes/fork/*.md`
 
 `.chezmoitemplates/instructions.md` renders `.includes/CORE-INSTRUCTIONS.md`, then every `.includes/fork/*.md` in

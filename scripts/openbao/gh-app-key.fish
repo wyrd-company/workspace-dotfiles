@@ -70,4 +70,4 @@ or begin
 end
 
 echo
-echo "Next: grant transit/sign/$key in Wyrwood, and add the App to dot_config/gh-vault-agent-app-token/config.yml."
+echo "Next: grant transit/sign/$key in Wyrwood, and add the App to the organisation's entry in workspace-ansible's GitHub App map (vars/github_apps.yml)."

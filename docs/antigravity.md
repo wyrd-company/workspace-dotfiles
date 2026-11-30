@@ -9,7 +9,7 @@ subscription traffic.
 
 | Path | Purpose |
 | --- | --- |
-| `~/.gemini/AGENTS.md` | Core instructions, with the `wyrd-gemini[bot]` `gh` identity. `agy` sets `ANTIGRAVITY_AGENT=1`, which the `gh` shim reads. |
+| `~/.gemini/AGENTS.md` | Core instructions, with the `gh` identity of `harnesses.antigravity` in the GitHub App map (`docs/vault.md`). `agy` sets `ANTIGRAVITY_AGENT=1`, which the `gh` shim reads. |
 | `~/.gemini/config/mcp_config.json` | The mnemonic MCP server (from the Wyrd marketplace checkout) and Xolotl's MCP gateway via the loopback Caddy proxy (`http://127.0.0.1:18317/mcp`, authenticated per request by `caddy-header-auth` running `/usr/local/bin/xolotl-mcp-headers`). |
 | `~/.gemini/config/hooks.json` | A `SessionStart` hook, `~/.local/bin/agy-git-operator-hook`: it wraps the git-operator script, whose plain text Antigravity needs as `{"injectSteps": [{"userMessage": ...}]}`. |
 | `~/.gemini/config/skills` | A link to the published skills at `~/.agents/skills`. |

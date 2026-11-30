@@ -28,6 +28,10 @@ tool goes there. The rest of those files is left alone. See `docs/shell.md`.
 Forks add data in `.chezmoidata/zz-fork/*.yml` and operator notes in `.includes/fork/*.md`; upstream never commits
 there. See `docs/fork-overlay.md`.
 
+The GitHub Apps agents act as come from workspace-ansible's map keyed by organisation, rendered to
+`/etc/gh-vault-agent-app-token/config.yml`. `~/.config/gh-vault-agent-app-token/config.yml` links to it, and each
+harness's "Your `gh` identity" instruction is rendered from it. See `docs/vault.md`.
+
 ## Git identity (operators)
 
 Devcontainers are shared by several humans, and every commit and push must name the operator who asked for it.
@@ -38,7 +42,7 @@ Operators are declared in `.chezmoidata/operators.yml` (a fork overrides them in
 chosen by the GitHub owner of `origin`, and the SSH key in the forwarded ssh-agent), and it picks the operator from:
 
 1. `GIT_OPERATOR`: set by `git <handle> ...` (`git-as`), for human terminals, or to `automation` by Dagu's base
-   config, which runs `git automation` as `wyrd-automation[bot]`.
+   config, which runs `git automation` as the organisation's automation App.
 2. The T3 thread's registration: agent threads run `git operator set <handle>` once, with the handle the user
    gave, and plain `git` (including scripts and hooks) then runs as that operator. The registry is keyed by
    `T3CODE_THREAD_ID` under `~/.local/state/git-operators/`, with an append-only `log`. A thread started by
@@ -61,8 +65,8 @@ reenables commit creation. `pull --no-commit` still needs an operator because co
 anonymous receive-pack calls. Private repository access still depends on the available credentials.
 No git hooks are involved, so repo hooks (lefthook) keep working.
 The private keys come from the forwarded ssh-agent (wyrwood), which holds every operator's key.
-Automation (workspace-ansible, Dagu, project-template hooks) commits as `wyrd-automation[bot]` through
-`git automation`; it is not for interactive use.
+Automation (workspace-ansible, Dagu, project-template hooks) commits as the organisation's automation App
+through `git automation`; it is not for interactive use.
 
 This is a policy for the workspace's Git entry points, not a security sandbox against arbitrary executable
 code or explicitly invoking a different Git binary. Test it with `python3 -m unittest discover -s tests`;

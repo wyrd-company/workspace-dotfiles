@@ -44,9 +44,11 @@ KV v2 ACL paths include `data/`; the `bao kv` and chezmoi paths do not. No `sys/
 
 ## GitHub App tokens
 
-`gh vault-agent-app-token` (configured in `dot_config/gh-vault-agent-app-token/config.yml`) mints GitHub App installation tokens by signing the App JWT with an OpenBao Transit key. The `gh` shim (`dot_local/bin/executable_gh`) calls it when `GH_LOGIN` or an agent harness marker is set. Grok sets `GROK_AGENT` and is `harnesses.grok` (`wyrd-grok[bot]`). Antigravity sets `ANTIGRAVITY_AGENT` and is `harnesses.antigravity` (`wyrd-gemini[bot]`).
+`gh vault-agent-app-token` mints GitHub App installation tokens by signing the App JWT with an OpenBao Transit key. The `gh` shim (`dot_local/bin/executable_gh`) calls it when `GH_LOGIN` or an agent harness marker is set, and the extension maps the marker to an App through its config's `harnesses`. Grok sets `GROK_AGENT` and is `harnesses.grok`; Antigravity sets `ANTIGRAVITY_AGENT` and is `harnesses.antigravity`.
 
-Automation (workspace-ansible, Dagu, and `git automation`, which project-template hooks use) uses git over HTTPS as `wyrd-automation[bot]`, with this as its credential helper; humans and agents use SSH through `git <handle>`. Every workspace binding must select a Wyrwood policy with:
+Which Apps those are depends on the workspace's organisation. They come from one map keyed by organisation, `github_apps` in workspace-ansible's `vars/github_apps.yml` (its `docs/github-apps.md`; a fork sets its own entry in workspace-ansible's `fork/vars.yml`). workspace-ansible renders the entry for `org` to `/etc/gh-vault-agent-app-token/config.yml`. Here, `~/.config/gh-vault-agent-app-token/config.yml` is a link to that file (`dot_config/gh-vault-agent-app-token/symlink_config.yml.tmpl`), and `.chezmoitemplates/gh-identity.md` renders each harness's "Your `gh` identity is ..." instruction from it. The paths are in `.chezmoidata/gh-app-token.yml`. A harness the entry has no App for is told so in its instructions, and its `gh` calls stop with the extension's error; it is never given another organisation's App.
+
+Automation (workspace-ansible, Dagu, and `git automation`, which project-template hooks use) uses git over HTTPS as the organisation's automation App (`automation` in the map), with this as its credential helper; humans and agents use SSH through `git <handle>`. Every workspace binding must select a Wyrwood policy that can sign with the automation App's Transit key; for Wyrd's workspaces:
 
 ```hcl
 path "transit/sign/gh-app-wyrd-automation" {
@@ -54,7 +56,7 @@ path "transit/sign/gh-app-wyrd-automation" {
 }
 ```
 
-Each agent App in the config (`wyrd-claude[bot]`, `wyrd-codex[bot]`, `wyrd-gemini[bot]`, `wyrd-pi[bot]`, `wyrd-grok[bot]`) needs the same grant on its own `transit/sign/<transit_key>` for agent sessions to mint tokens.
+Each agent App in the organisation's entry needs the same grant on its own `transit/sign/<transit_key>` for agent sessions to mint tokens.
 
 ### Adding an App
 
@@ -76,8 +78,7 @@ Each App's private key is a Transit key named `gh-app-wyrd-<name>` in the `wyrwo
    }
    ```
 
-4. Add the App to `dot_config/gh-vault-agent-app-token/config.yml` under `apps`, with its `app_id` and `transit_key`. If an agent harness should use it automatically, also map the harness under `harnesses` and make sure `dot_local/bin/executable_gh` checks the harness's marker variable.
-5. Add the App to the list above.
+4. Add the App to the organisation's entry in workspace-ansible's GitHub App map, under `apps`, with its `app_id` and `transit_key`. If an agent harness should use it automatically, also map the harness under `harnesses` and make sure `dot_local/bin/executable_gh` checks the harness's marker variable. Run `ansible-sync`.
 
 To check the key, from a workspace that selects the policy: `bao write transit/sign/gh-app-wyrd-<name>/sha2-256 input=aGk= signature_algorithm=pkcs1v15` should return a `vault:v1:` signature. GitHub's App JWTs are RS256, so signing needs `signature_algorithm=pkcs1v15`; Transit's default, PSS, produces JWTs GitHub rejects.
 
