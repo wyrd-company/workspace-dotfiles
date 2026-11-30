@@ -24,6 +24,12 @@ HARNESSES = {
     "pi": "dot_pi/agent/AGENTS.md.tmpl",
 }
 LINK = REPO / "dot_config/gh-vault-agent-app-token/symlink_config.yml.tmpl"
+TARGET = ".config/gh-vault-agent-app-token/config.yml"
+# The token extension, if installed: `--list` shows whether it can read its config
+EXTENSION = Path.home() / ".local/share/gh/extensions/gh-vault-agent-app-token/gh-vault-agent-app-token"
+# A config as the dotfiles wrote it before the link: a plain file in the home directory
+OLD_CONFIG = "harnesses:\n  claude: old-claude[bot]\napps:\n  old-claude[bot]:\n    app_id: 1\n    transit_key: k\n"
+MAP = "harnesses:\n  claude: map-claude[bot]\napps:\n  map-claude[bot]:\n    app_id: 2\n    transit_key: k2\n"
 
 
 def identity(login):
@@ -45,10 +51,12 @@ class GhIdentityTests(unittest.TestCase):
         self.home = self.root / "home"
         self.home.mkdir()
 
+    def data(self):
+        return json.dumps({"gh_app_token": {"config": str(self.config), "workspace_config": str(self.workspace)}})
+
     def render(self, template):
-        data = {"gh_app_token": {"config": str(self.config), "workspace_config": str(self.workspace)}}
         result = subprocess.run(
-            ["chezmoi", "--source", str(REPO), "--override-data", json.dumps(data), "execute-template"],
+            ["chezmoi", "--source", str(REPO), "--override-data", self.data(), "execute-template"],
             input=(REPO / template).read_text(), env={**os.environ, "HOME": str(self.home)},
             text=True, capture_output=True, timeout=60,
         )
@@ -87,6 +95,53 @@ class GhIdentityTests(unittest.TestCase):
         )
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stdout.strip(), "/etc/gh-vault-agent-app-token/config.yml")
+
+
+    def apply(self, dest):
+        """Apply the extension config and Claude's instructions to dest, as a dotfiles update would."""
+        result = subprocess.run(
+            ["chezmoi", "--source", str(REPO), "--destination", str(dest), "--override-data", self.data(),
+             "apply", "--parent-dirs", str((dest / TARGET).parent), str(dest / ".claude/CLAUDE.md")],
+            env={**os.environ, "HOME": str(self.home)}, text=True, capture_output=True, timeout=60,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return (dest / ".claude/CLAUDE.md").read_text()
+
+    def extension_lists(self, dest):
+        """Whether the installed extension can read its config in dest; None without the extension."""
+        if not EXTENSION.exists():
+            return None
+        env = {k: v for k, v in os.environ.items() if k not in ("GH_VAULT_APP_TOKEN_CONFIG", "XDG_CONFIG_HOME")}
+        result = subprocess.run([str(EXTENSION), "--list"], env={**env, "HOME": str(dest)},
+                                text=True, capture_output=True, timeout=60)
+        return result.returncode == 0
+
+    def test_an_update_before_ansible_keeps_the_working_config_then_links_the_map(self):
+        dest = self.root / "dest"
+        (dest / TARGET).parent.mkdir(parents=True)
+        (dest / TARGET).write_text(OLD_CONFIG)
+
+        # workspace-ansible has not rendered the map yet: the old file stays, and so does its identity
+        output = self.apply(dest)
+        self.assertFalse((dest / TARGET).is_symlink())
+        self.assertEqual((dest / TARGET).read_text(), OLD_CONFIG)
+        self.assertIn(identity("old-claude[bot]") + "\n", output)
+        self.assertIn(self.extension_lists(dest), (True, None))
+
+        # Once it has, the next update links the map
+        self.config.write_text(MAP)
+        output = self.apply(dest)
+        self.assertTrue((dest / TARGET).is_symlink())
+        self.assertEqual(os.readlink(dest / TARGET), str(self.config))
+        self.assertIn(identity("map-claude[bot]") + "\n", output)
+        self.assertIn(self.extension_lists(dest), (True, None))
+
+    def test_a_fresh_home_without_the_map_gets_no_config_and_is_told_why(self):
+        dest = self.root / "dest"
+        dest.mkdir()
+        output = self.apply(dest)
+        self.assertFalse((dest / TARGET).exists() or (dest / TARGET).is_symlink())
+        self.assertIn("- You have no `gh` identity yet:", output)
 
 
 if __name__ == "__main__":
