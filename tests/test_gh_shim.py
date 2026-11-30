@@ -19,6 +19,17 @@ MARKERS = (
     "COPILOT_CLI", "ANTIGRAVITY_AGENT", "GROK_AGENT",
 )
 TOKEN_VARS = ("GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN")
+# The installed token extension, for the no-fallback test
+EXTENSION = Path.home() / ".local/share/gh/extensions/gh-vault-agent-app-token/gh-vault-agent-app-token"
+
+# Runs the real extension for `gh vault-agent-app-token`, and records every other call
+REAL_EXTENSION_GH = r"""#!/bin/sh
+if [ "${1:-}" = vault-agent-app-token ]; then
+  shift
+  exec "$EXTENSION" "$@"
+fi
+printf '%s\n' "$*" >> "$FAKE_GH_LOG"
+"""
 
 FAKE_GH = r"""#!/bin/sh
 printf '%s\n' "$*" >> "$FAKE_GH_LOG"
@@ -73,6 +84,24 @@ class GhShimTests(unittest.TestCase):
     def test_an_empty_marker_does_not_mint(self):
         lines = self.run_shim("api", "user", GROK_AGENT="")
         self.assertEqual(lines, ["api user", "token-unset"])
+
+
+    @unittest.skipUnless(EXTENSION.exists(), "gh-vault-agent-app-token is not installed")
+    def test_a_harness_without_an_app_stops_before_any_gh_call(self):
+        """The organisation's entry has no grok App: the real extension refuses, and the shim calls nothing."""
+        root = Path(self.temp.name)
+        fake = root / "bin/gh"
+        fake.write_text(REAL_EXTENSION_GH)
+        config = root / "config.yml"
+        config.write_text("harnesses:\n  claude: forkorg-claude[bot]\napps:\n  forkorg-claude[bot]:\n"
+                          "    app_id: 1\n    transit_key: k\n")
+        env = dict(self.env, GROK_AGENT="1", EXTENSION=str(EXTENSION), GH_VAULT_APP_TOKEN_CONFIG=str(config),
+                   GH_TOKEN="fixture-token-that-must-not-be-used", GH_OWNER="forkorg")
+        result = subprocess.run(["bash", str(SHIM), "api", "user"], env=env, capture_output=True, text=True,
+                                timeout=60)
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertIn("GROK_AGENT is set but no login is mapped for harness 'grok'", result.stderr)
+        self.assertFalse(self.log.exists(), "the shim ran gh after the extension refused")
 
 
 if __name__ == "__main__":
