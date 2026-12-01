@@ -80,9 +80,9 @@ class GitOperatorTests(unittest.TestCase):
         self.assertIn("operator", result.stderr.lower())
         return result
 
-    def test_git_wrapper_reentry_is_bounded(self):
+    def run_with_reentering_git(self, *args, reenter_on, max_reentries=1, operator=False):
         wrapper = self.root / "wrapper" / "git"
-        wrapper.parent.mkdir()
+        wrapper.parent.mkdir(exist_ok=True)
         wrapper.write_text(
             '#!/usr/bin/env bash\n'
             'if [ "$1" != "$REENTER_ON" ]; then exec "$REAL_GIT" "$@"; fi\n'
@@ -105,19 +105,51 @@ class GitOperatorTests(unittest.TestCase):
             REAL_GIT=REAL_GIT,
             TEST_SHIM=str(self.bin / "git"),
             TEST_WRAPPER_CALLS="0",
+            REENTER_ON=reenter_on,
+            MAX_REENTRIES=str(max_reentries),
         )
-        for reenter_on, max_reentries, diagnostic in (
-            ("--list-cmds=builtins", "1", f"recursive lookup through {wrapper}"),
-            ("status", "24", "nesting limit reached (20)"),
+        if operator:
+            env["GIT_OPERATOR"] = "person"
+        return subprocess.run(
+            ["bash", "-c", capped_exec, "bash", str(self.bin / "git"), *args],
+            cwd=self.repo, env=env, text=True, capture_output=True, timeout=10,
+        )
+
+    def test_git_wrapper_reentry_is_bounded(self):
+        for reenter_on, max_reentries, expected, diagnostic in (
+            ("--list-cmds=builtins", 1, 125, "recursive lookup through"),
+            ("status", 24, 1, "nesting limit reached (20)"),
         ):
             with self.subTest(reenter_on=reenter_on):
-                result = subprocess.run(
-                    ["bash", "-c", capped_exec, "bash", str(self.bin / "git"), "status", "--short"],
-                    cwd=self.repo, env=dict(env, REENTER_ON=reenter_on, MAX_REENTRIES=max_reentries),
-                    text=True, capture_output=True, timeout=10,
+                result = self.run_with_reentering_git(
+                    "status", "--short", reenter_on=reenter_on, max_reentries=max_reentries,
                 )
-                self.assertEqual(result.returncode, 1, result.stderr)
+                self.assertEqual(result.returncode, expected, result.stderr)
                 self.assertIn(diagnostic, result.stderr)
+
+    def test_git_query_reentry_prevents_commit(self):
+        self.run_git("config", "alias.ci", "commit", check=True)
+        self.run_git("remote", "set-url", "origin", "git@github.com:wyrd-company/example.git", check=True)
+        # If a lookup error reaches Git, record the attempted identity and abort before it writes.
+        hook = self.repo / ".git/hooks/pre-commit"
+        hook.write_text(
+            '#!/bin/sh\n'
+            f'{shlex.quote(REAL_GIT)} var GIT_COMMITTER_IDENT > .git/commit-attempt\n'
+            'exit 74\n'
+        )
+        hook.chmod(0o755)
+        attempt = self.repo / ".git/commit-attempt"
+
+        for reenter_on, command, operator in (("config", "ci", False), ("remote", "commit", True)):
+            with self.subTest(reenter_on=reenter_on):
+                attempt.unlink(missing_ok=True)
+                result = self.run_with_reentering_git(
+                    command, "--allow-empty", "-qm", "blocked", reenter_on=reenter_on, operator=operator,
+                )
+                if attempt.exists():
+                    self.fail(f"Commit reached Git with committer {attempt.read_text().strip()}")
+                self.assertEqual(result.returncode, 125, result.stderr)
+                self.assertIn("recursive lookup through", result.stderr)
 
     def test_terminal_and_thread_commits_cannot_use_global_or_environment_identity(self):
         before = self.run_git("rev-parse", "HEAD", check=True).stdout
