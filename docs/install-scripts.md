@@ -1,6 +1,6 @@
 # Install scripts
 
-Use the `script` mechanism in the [tool manifest](tools.md) for tools distributed through a vendor's `install.sh`. The schema defines the fields.
+Use the `script` mechanism in the [tool manifest](tools.md) for tools distributed through a vendor's `install.sh`.
 
 ```yaml
 tools:
@@ -14,6 +14,16 @@ tools:
           UV_INSTALL_DIR: ~/.local/bin
           UV_NO_MODIFY_PATH: "1"
 ```
+
+| Field | Required | Meaning |
+| --- | --- | --- |
+| `url` | Yes | HTTPS URL of the vendor's install script. |
+| `bin` | Yes | Installed command on `PATH` or path to the executable, such as `~/.local/bin/uv`. The runner checks it before and after installation. |
+| `shell` | No | Interpreter that runs the downloaded script. Defaults to `sh`. |
+| `sha256` | No | SHA-256 checksum of the original download, before any `sed` edits. |
+| `args` | No | Arguments passed to the vendor script in order. |
+| `env` | No | Environment variables to set for the vendor script. |
+| `sed` | No | Expressions applied in order to the downloaded script before running it. |
 
 A value in `env`, or an argument, that starts with `~/` is passed as an absolute path under `$HOME`.
 

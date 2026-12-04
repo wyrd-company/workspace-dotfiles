@@ -175,6 +175,12 @@ class ToolsTests(unittest.TestCase):
                         and isinstance(node.value, ast.Constant)}
             self.assertEqual(settings["DEFAULT_ORG"], skills["owner"])
             self.assertEqual(settings["SKILLS_REPOSITORY"], skills["repository"])
+        shipped = {".claude/cc"}
+        shipped.update(
+            f".local/bin/{source.name.removeprefix('executable_').removesuffix('.tmpl')}"
+            for source in (REPO / "dot_local/bin").iterdir() if source.is_file()
+        )
+        self.assertEqual(shipped, expected, "declare each repo-provided binary in .chezmoidata/tools.yml")
         managed = self.chezmoi("managed", "--include", "files").stdout.splitlines()
         self.assertEqual({path for path in managed if path.startswith(".local/bin/") or path == ".claude/cc"}, expected)
         self.assertEqual(tomllib.loads((REPO / ".chezmoiexternal.toml").read_text()), {})
