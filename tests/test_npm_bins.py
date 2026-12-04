@@ -13,7 +13,7 @@ REPO = Path(__file__).resolve().parents[1]
 SCRIPT = REPO / "run_after_npm-bins.sh"
 
 
-@unittest.skipUnless(shutil.which("node"), "node is not installed")
+@unittest.skipUnless(shutil.which("npm") and shutil.which("node"), "npm and node are required")
 class NpmBinsTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory(prefix="npm-bins-test-")
