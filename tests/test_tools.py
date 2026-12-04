@@ -179,6 +179,15 @@ class ToolsTests(unittest.TestCase):
         self.assertEqual({path for path in managed if path.startswith(".local/bin/") or path == ".claude/cc"}, expected)
         self.assertEqual(tomllib.loads((REPO / ".chezmoiexternal.toml").read_text()), {})
 
+    def test_workspace_tools_command_lists_the_manifest(self):
+        command = self.home / ".local/bin/workspace-tools"
+        self.chezmoi("apply", "--parent-dirs", str(command))
+        result = subprocess.run([str(command)], text=True, capture_output=True, timeout=10, check=True, env=self.env)
+        tools = sorted(self.manifest()["tools"], key=lambda tool: tool["name"])
+        self.assertEqual(result.stdout.splitlines(), [f"{tool['name']}\t{tool['description']}" for tool in tools])
+        core = (REPO / ".includes/CORE-INSTRUCTIONS.md").read_text()
+        self.assertIn("Run `workspace-tools`", core)
+
     def test_apply_passes_rendered_lists_and_allow_scripts_to_installers(self):
         for name in ("brew", "npm", "uv"):
             stub = self.bin / name

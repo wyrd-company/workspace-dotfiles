@@ -2,6 +2,8 @@
 
 Add, update or remove workspace tools in [`.chezmoidata/tools.yml`](../.chezmoidata/tools.yml). Chezmoi renders package lists, installer inputs and workspace helpers from it. The [JSON Schema](../.chezmoitemplates/tools.schema.json) defines the accepted format and links to the manifest through its YAML language server directive.
 
+Run `workspace-tools` to list the declared tools and their descriptions in alphabetical order. Chezmoi generates the command in `~/.local/bin` from the same manifest.
+
 ## Add a tool
 
 1. Give the tool a unique `name` and a one-line `description`. Use the command name if it differs from the package name.

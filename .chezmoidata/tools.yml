@@ -324,3 +324,8 @@ tools:
     description: send notifications through Pushover
     files:
       - .local/bin/pushover
+
+  - name: workspace-tools
+    description: List the workspace's declared tools and what they do
+    files:
+      - .local/bin/workspace-tools
