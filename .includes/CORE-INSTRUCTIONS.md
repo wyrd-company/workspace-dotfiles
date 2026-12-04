@@ -60,7 +60,7 @@ If the skill already exists, use that skill.
 
 ## Writing
 
-- Never hard-wrap prose. In everything you write (documents, pull request and issue bodies, comments, tasks, memories), keep each paragraph, list item and block quote on one line. Every editor wraps text for its reader, and hard wraps make text harder to edit and to read. Commit messages and outside projects keep their own conventions.
+- Never hard-wrap prose. In everything you write (documents, pull request and issue bodies, comments, tasks, memories), keep each paragraph, list item, block quote and YAML string on one line. Every editor wraps text for its reader, and hard wraps make text harder to edit and to read. Commit messages and outside projects keep their own conventions.
 
 ## Preventing Repeated Mistakes
 
