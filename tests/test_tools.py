@@ -277,6 +277,17 @@ class ToolsTests(unittest.TestCase):
                 'if sys.argv[1:] == ["tool", "dir"]:\n'
                 '    print(os.environ["UV_TOOL_DIR"])\n'
                 "    sys.exit(0)\n"
+                'if sys.argv[1:3] == ["tool", "install"]:\n'
+                "    import fcntl\n"
+                '    fd = os.open(os.environ["UV_TOOL_DIR"], os.O_RDONLY)\n'
+                "    try:\n"
+                "        fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)\n"
+                "    except BlockingIOError:\n"
+                "        pass\n"
+                "    else:\n"
+                '        sys.exit("uv tool directory is not exclusively locked")\n'
+                "    finally:\n"
+                "        os.close(fd)\n"
                 "with open(os.environ['TOOLS_TEST_LOG'], 'a') as log:\n"
                 "    print(json.dumps([os.path.basename(sys.argv[0]), *sys.argv[1:]]), file=log)\n"
             )
