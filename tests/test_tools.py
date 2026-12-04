@@ -222,6 +222,11 @@ class ToolsTests(unittest.TestCase):
         self.chezmoi("apply", "--parent-dirs", *(str(self.home / name) for name in targets), manifest=manifest)
         self.assertFalse(self.log.exists(), "unchanged lists must not rerun the installers")
 
+        manifest["tools"] = [tool for tool in manifest["tools"] if tool["name"] != "npm-tool"]
+        self.chezmoi("apply", "--parent-dirs", *(str(self.home / name) for name in targets), manifest=manifest)
+        self.assertEqual((self.home / ".npm-packages").read_text(), "")
+        self.assertFalse(self.log.exists(), "removing the last package must leave an empty list for npm-bins")
+
 
 if __name__ == "__main__":
     unittest.main()

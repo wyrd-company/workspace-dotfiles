@@ -29,7 +29,7 @@
     }
   },
   "$defs": {
-    "name": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._+-]*$" },
+    "name": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$" },
     "githubRepository": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9_.-]+$" },
     "singleLine": { "type": "string", "minLength": 1, "pattern": "^[^\\r\\n]+$" },
     "tool": {
