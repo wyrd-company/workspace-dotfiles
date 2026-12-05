@@ -26,6 +26,19 @@ class GitOperatorTests(unittest.TestCase):
             shutil.copyfile(ROOT / "dot_local/bin" / ("executable_" + name), target)
             target.chmod(0o755)
         (self.bin / "git-person").symlink_to("git-as")
+        ssh = self.bin / "ssh"
+        ssh.write_text("#!/bin/sh\nexit 1\n")
+        ssh.chmod(0o755)
+        # Like workspace-ansible's git-automation, set bot identity and run Git by name.
+        automation = self.bin / "git-automation"
+        automation.write_text(
+            "#!/bin/sh\n"
+            'test -z "${OPERATOR+x}${GIT_OPERATOR+x}" || exit 74\n'
+            "export GIT_AUTHOR_NAME=bot GIT_AUTHOR_EMAIL=bot@example.test\n"
+            "export GIT_COMMITTER_NAME=bot GIT_COMMITTER_EMAIL=bot@example.test\n"
+            'exec git "$@"\n'
+        )
+        automation.chmod(0o755)
         self.home = self.root / "home"
         home_bin = self.home / ".local/bin"
         home_bin.mkdir(parents=True)
@@ -45,12 +58,14 @@ class GitOperatorTests(unittest.TestCase):
         self.env = {
             key: value for key, value in os.environ.items()
             if not key.startswith(("GIT_", "T3CODE_", "WYRD_", "XDG_"))
+            and key not in {"OPERATOR", "SSH_AUTH_SOCK"}
         }
         self.env.update(
             HOME=str(self.home),
             PATH=str(self.bin) + os.pathsep + os.environ["PATH"],
             WYRD_REAL_GIT=REAL_GIT,
             GIT_CONFIG_NOSYSTEM="1",
+            GIT_ALLOW_PROTOCOL="file:ssh",  # SSH resolves to the fixture above
             GIT_TERMINAL_PROMPT="0",
             GIT_EDITOR="true",
             GIT_SEQUENCE_EDITOR="true",
@@ -68,7 +83,7 @@ class GitOperatorTests(unittest.TestCase):
         if thread:
             env["T3CODE_THREAD_ID"] = "test-thread"
         if operator:
-            env["GIT_OPERATOR"] = "person"
+            env["OPERATOR"] = "person"
         return subprocess.run(
             [str(self.bin / "git"), *args], cwd=self.repo, env=env,
             text=True, capture_output=True, check=check, timeout=10,
@@ -109,7 +124,7 @@ class GitOperatorTests(unittest.TestCase):
             MAX_REENTRIES=str(max_reentries),
         )
         if operator:
-            env["GIT_OPERATOR"] = "person"
+            env["OPERATOR"] = "person"
         return subprocess.run(
             ["bash", "-c", capped_exec, "bash", str(self.bin / "git"), *args],
             cwd=self.repo, env=env, text=True, capture_output=True, timeout=10,
@@ -274,6 +289,7 @@ class GitOperatorTests(unittest.TestCase):
         hook.write_text(
             '#!/bin/sh\n'
             'if [ "$1" = prepared ]; then\n'
+            '  printf "%s\\n" "$OPERATOR" > .git/hook-operator\n'
             f'  {shim} commit-tree "HEAD^{{tree}}" -m "from hook" > .git/hook-commit\n'
             'fi\n'
         )
@@ -285,6 +301,7 @@ class GitOperatorTests(unittest.TestCase):
 
         self.run_git("operator", "set", "person", thread=True, check=True)
         self.run_git(*command, thread=True, check=True)
+        self.assertEqual((self.repo / ".git/hook-operator").read_text().strip(), "person")
         hook_commit = (self.repo / ".git/hook-commit").read_text().strip()
         self.assertTrue(hook_commit)
         result = self.run_git("show", "-s", "--format=%s|%ce", hook_commit, check=True)
@@ -374,6 +391,16 @@ class GitOperatorTests(unittest.TestCase):
         self.assertEqual(result.stdout.strip(), "Selected Person|selected@example.test|Selected Person|selected@example.test")
         self.run_git("person", "commit", "--allow-empty", "-qm", "terminal", check=True)
 
+    def test_operator_takes_precedence_over_legacy_selector(self):
+        for settings in (
+            {"GIT_OPERATOR": "person"},
+            {"OPERATOR": "", "GIT_OPERATOR": "person"},
+            {"OPERATOR": "person", "GIT_OPERATOR": "someone-else"},
+        ):
+            with self.subTest(settings=settings):
+                result = self.run_git("var", "GIT_COMMITTER_IDENT", settings=settings, check=True)
+                self.assertTrue(result.stdout.startswith("Selected Person <selected@example.test> "))
+
     def test_original_author_is_preserved_but_committer_is_selected(self):
         self.run_git(
             "commit", "--allow-empty", "--author=Original Author <original@example.test>",
@@ -402,33 +429,46 @@ class GitOperatorTests(unittest.TestCase):
         self.assertIn(str(self.home / ".ssh/person.pub"), arguments)
         self.assertIn("IdentitiesOnly=yes", arguments)
 
-    def test_unregistered_explicit_operator_and_automation_are_refused_in_threads(self):
+    def test_explicit_operator_must_match_thread_registration(self):
         self.assert_requires_operator("commit", "--allow-empty", "-m", "blocked", operator=True, thread=True)
-        self.assert_requires_operator("status", thread=True, settings={"GIT_OPERATOR": "automation"})
         self.run_git("operator", "set", "person", thread=True, check=True)
-        result = self.assert_requires_operator("commit", thread=True, settings={"GIT_OPERATOR": "someone-else"})
+        result = self.assert_requires_operator("commit", thread=True, settings={"OPERATOR": "someone-else"})
         self.assertIn("not 'someone-else'", result.stderr)
+        self.run_git("commit", "--allow-empty", "-qm", "matching", operator=True, thread=True, check=True)
 
     def test_automation_commits_and_pulls_outside_threads(self):
-        # Like workspace-ansible's /usr/local/bin/git-automation: export the bot identity, then `git`
-        # by name, which the PATH would resolve to this shim again.
-        automation = self.bin / "git-automation"
-        automation.write_text(
-            "#!/bin/sh\n"
-            "export GIT_AUTHOR_NAME=bot GIT_AUTHOR_EMAIL=bot@example.test\n"
-            "export GIT_COMMITTER_NAME=bot GIT_COMMITTER_EMAIL=bot@example.test\n"
-            'exec git "$@"\n'
+        settings = {"OPERATOR": "automation"}
+        self.run_git("automation", "commit", "--allow-empty", "-qm", "explicit automation", check=True)
+        self.assertEqual(
+            self.run_git("log", "-1", "--format=%an %cn", check=True).stdout.strip(), "bot bot",
         )
-        automation.chmod(0o755)
-        settings = {"GIT_OPERATOR": "automation"}
         self.run_git("commit", "--allow-empty", "-qm", "by automation", settings=settings, check=True)
         self.assertEqual(
             self.run_git("log", "-1", "--format=%an %cn", check=True).stdout.strip(), "bot bot",
         )
         self.run_git("push", "-q", "origin", "main", settings=settings, check=True)
         self.run_git("reset", "-q", "--hard", "HEAD~1", check=True)
-        result = self.run_git("pull", "-q", "--rebase", "origin", "main", settings=settings)
+        result = self.run_git("pull", "-q", "--rebase", "origin", "main", settings={"GIT_OPERATOR": "automation"})
         self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(
+            self.run_git("log", "-1", "--format=%s", check=True).stdout.strip(), "by automation",
+        )
+
+    def test_automation_is_refused_in_unregistered_and_registered_threads(self):
+        invocations = (
+            (("status",), {"OPERATOR": "automation"}),
+            (("status",), {"GIT_OPERATOR": "automation"}),
+            (("automation", "status"), {}),
+            (("-c", "alias.bot=automation", "bot", "status"), {}),
+        )
+        for registered in (False, True):
+            if registered:
+                self.run_git("operator", "set", "person", thread=True, check=True)
+            for args, settings in invocations:
+                with self.subTest(registered=registered, args=args, settings=settings):
+                    result = self.run_git(*args, thread=True, settings=settings)
+                    self.assertEqual(result.returncode, 1, result.stderr)
+                    self.assertIn("is refused inside a T3 thread", result.stderr)
 
     def test_ssh_guard_allows_reads_and_blocks_publication(self):
         ssh = self.bin / "ssh"
@@ -450,6 +490,12 @@ class GitOperatorTests(unittest.TestCase):
             self.assertNotEqual(result.returncode, 0)
             self.assertIn("operator", result.stderr)
             self.assertEqual(result.stdout, "")
+        result = subprocess.run(
+            [str(self.bin / "git-ssh-guard"), "git@example.test", "git-receive-pack 'repo'"],
+            env={**self.env, "OPERATOR": "person"}, text=True, capture_output=True,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("git-receive-pack 'repo'", result.stdout)
 
 
 if __name__ == "__main__":
