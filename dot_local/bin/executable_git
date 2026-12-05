@@ -336,13 +336,9 @@ ask_message() {
 # Accept the previous name while launchers switch. Pass only OPERATOR to nested Git calls.
 requested_operator=${OPERATOR:-${GIT_OPERATOR:-}}
 unset GIT_OPERATOR
-if [ "$sub" = automation ]; then
-  requested_operator=automation
-  set -- "${prefix[@]}" "${invocation_args[@]:1}"
-fi
 if [ "$requested_operator" = automation ]; then
   if [ -n "${T3CODE_THREAD_ID:-}" ]; then
-    echo "git: automation (OPERATOR=automation or git automation) is refused inside a T3 thread; agent threads commit as a person." >&2
+    echo "git: OPERATOR=automation is refused inside a T3 thread; agent threads commit as a person." >&2
     exit 1
   fi
   # git-automation sets the bot identity and invokes Git again. Send it directly to real Git.

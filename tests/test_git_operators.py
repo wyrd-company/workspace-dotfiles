@@ -33,7 +33,9 @@ class GitOperatorTests(unittest.TestCase):
         automation = self.bin / "git-automation"
         automation.write_text(
             "#!/bin/sh\n"
-            'test -z "${OPERATOR+x}${GIT_OPERATOR+x}" || exit 74\n'
+            'if [ "${EXPECT_CLEARED_SELECTORS:-}" = yes ]; then\n'
+            '  test -z "${OPERATOR+x}${GIT_OPERATOR+x}" || exit 74\n'
+            'fi\n'
             "export GIT_AUTHOR_NAME=bot GIT_AUTHOR_EMAIL=bot@example.test\n"
             "export GIT_COMMITTER_NAME=bot GIT_COMMITTER_EMAIL=bot@example.test\n"
             'exec git "$@"\n'
@@ -289,7 +291,7 @@ class GitOperatorTests(unittest.TestCase):
         hook.write_text(
             '#!/bin/sh\n'
             'if [ "$1" = prepared ]; then\n'
-            '  printf "%s\\n" "$OPERATOR" > .git/hook-operator\n'
+            '  printf "%s\\n" "$OPERATOR" "${GIT_OPERATOR-unset}" > .git/hook-operator\n'
             f'  {shim} commit-tree "HEAD^{{tree}}" -m "from hook" > .git/hook-commit\n'
             'fi\n'
         )
@@ -300,8 +302,8 @@ class GitOperatorTests(unittest.TestCase):
         self.assertEqual(ref.returncode, 1, ref.stderr)
 
         self.run_git("operator", "set", "person", thread=True, check=True)
-        self.run_git(*command, thread=True, check=True)
-        self.assertEqual((self.repo / ".git/hook-operator").read_text().strip(), "person")
+        self.run_git(*command, thread=True, settings={"GIT_OPERATOR": "person"}, check=True)
+        self.assertEqual((self.repo / ".git/hook-operator").read_text().splitlines(), ["person", "unset"])
         hook_commit = (self.repo / ".git/hook-commit").read_text().strip()
         self.assertTrue(hook_commit)
         result = self.run_git("show", "-s", "--format=%s|%ce", hook_commit, check=True)
@@ -391,6 +393,15 @@ class GitOperatorTests(unittest.TestCase):
         self.assertEqual(result.stdout.strip(), "Selected Person|selected@example.test|Selected Person|selected@example.test")
         self.run_git("person", "commit", "--allow-empty", "-qm", "terminal", check=True)
 
+    def test_git_as_exports_operator(self):
+        result = subprocess.run(
+            [str(self.bin / "git-person"), "var", "GIT_COMMITTER_IDENT"],
+            cwd=self.repo, env={**self.env, "OPERATOR": "someone-else"},
+            text=True, capture_output=True, timeout=10,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue(result.stdout.startswith("Selected Person <selected@example.test> "))
+
     def test_operator_takes_precedence_over_legacy_selector(self):
         for settings in (
             {"GIT_OPERATOR": "person"},
@@ -437,38 +448,54 @@ class GitOperatorTests(unittest.TestCase):
         self.run_git("commit", "--allow-empty", "-qm", "matching", operator=True, thread=True, check=True)
 
     def test_automation_commits_and_pulls_outside_threads(self):
-        settings = {"OPERATOR": "automation"}
-        self.run_git("automation", "commit", "--allow-empty", "-qm", "explicit automation", check=True)
-        self.assertEqual(
-            self.run_git("log", "-1", "--format=%an %cn", check=True).stdout.strip(), "bot bot",
-        )
+        settings = {"OPERATOR": "automation", "EXPECT_CLEARED_SELECTORS": "yes"}
         self.run_git("commit", "--allow-empty", "-qm", "by automation", settings=settings, check=True)
         self.assertEqual(
             self.run_git("log", "-1", "--format=%an %cn", check=True).stdout.strip(), "bot bot",
         )
         self.run_git("push", "-q", "origin", "main", settings=settings, check=True)
         self.run_git("reset", "-q", "--hard", "HEAD~1", check=True)
-        result = self.run_git("pull", "-q", "--rebase", "origin", "main", settings={"GIT_OPERATOR": "automation"})
+        legacy = {"GIT_OPERATOR": "automation", "EXPECT_CLEARED_SELECTORS": "yes"}
+        result = self.run_git("pull", "-q", "--rebase", "origin", "main", settings=legacy)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(
             self.run_git("log", "-1", "--format=%s", check=True).stdout.strip(), "by automation",
         )
 
     def test_automation_is_refused_in_unregistered_and_registered_threads(self):
-        invocations = (
-            (("status",), {"OPERATOR": "automation"}),
-            (("status",), {"GIT_OPERATOR": "automation"}),
-            (("automation", "status"), {}),
-            (("-c", "alias.bot=automation", "bot", "status"), {}),
-        )
         for registered in (False, True):
             if registered:
                 self.run_git("operator", "set", "person", thread=True, check=True)
-            for args, settings in invocations:
-                with self.subTest(registered=registered, args=args, settings=settings):
-                    result = self.run_git(*args, thread=True, settings=settings)
+            for selector in ("OPERATOR", "GIT_OPERATOR"):
+                with self.subTest(registered=registered, selector=selector):
+                    result = self.run_git("status", thread=True, settings={selector: "automation"})
                     self.assertEqual(result.returncode, 1, result.stderr)
                     self.assertIn("is refused inside a T3 thread", result.stderr)
+
+    def test_automation_subcommand_runs_template_commands(self):
+        # toha's repo and project hooks call the App explicitly, including from T3.
+        for context in ("terminal", "unregistered", "registered"):
+            with self.subTest(context=context):
+                thread = context != "terminal"
+                if context == "registered":
+                    self.run_git("operator", "set", "person", thread=True, check=True)
+                bare = self.root / f"{context}.git"
+                checkout = self.root / f"checkout-{context}"
+                branch = f"fixture/{context}"
+                commands = (
+                    ("automation", "clone", "-q", "--bare", str(self.remote), str(bare)),
+                    ("-C", str(bare), "automation", "fetch", "-q", "origin"),
+                    ("-C", str(bare), "worktree", "add", "-q", "--orphan", "-b", branch, str(checkout)),
+                    ("-C", str(checkout), "automation", "commit", "--allow-empty", "-qm", f"Initialize {branch}"),
+                    ("-C", str(checkout), "automation", "push", "-q", "--set-upstream", "origin", branch),
+                )
+                for args in commands:
+                    result = self.run_git(*args, thread=thread)
+                    self.assertEqual(result.returncode, 0, f"{args}: {result.stderr}")
+                result = self.run_git(
+                    "-C", str(self.remote), "log", "-1", "--format=%an|%ae|%cn|%ce", branch, check=True,
+                )
+                self.assertEqual(result.stdout.strip(), "bot|bot@example.test|bot|bot@example.test")
 
     def test_ssh_guard_allows_reads_and_blocks_publication(self):
         ssh = self.bin / "ssh"
@@ -490,12 +517,18 @@ class GitOperatorTests(unittest.TestCase):
             self.assertNotEqual(result.returncode, 0)
             self.assertIn("operator", result.stderr)
             self.assertEqual(result.stdout, "")
-        result = subprocess.run(
-            [str(self.bin / "git-ssh-guard"), "git@example.test", "git-receive-pack 'repo'"],
-            env={**self.env, "OPERATOR": "person"}, text=True, capture_output=True,
-        )
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("git-receive-pack 'repo'", result.stdout)
+        for settings in (
+            {"OPERATOR": "person"},
+            {"GIT_OPERATOR": "person"},
+            {"OPERATOR": "", "GIT_OPERATOR": "person"},
+        ):
+            with self.subTest(settings=settings):
+                result = subprocess.run(
+                    [str(self.bin / "git-ssh-guard"), "git@example.test", "git-receive-pack 'repo'"],
+                    env={**self.env, **settings}, text=True, capture_output=True, timeout=10,
+                )
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn("git-receive-pack 'repo'", result.stdout)
 
 
 if __name__ == "__main__":
