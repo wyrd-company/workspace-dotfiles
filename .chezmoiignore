@@ -57,4 +57,3 @@ README.md
 {{ $target }}
 {{-   end }}
 {{- end }}
-{{ if not (hasKey $files ".claude/cc") }}.claude/cc{{ end }}

@@ -298,11 +298,6 @@ tools:
     files:
       - .local/bin/aws-bao-credentials
 
-  - name: claude-code
-    description: workspace wrapper for launching Claude Code
-    files:
-      - .claude/cc
-
   - name: dagu
     description: workflow orchestrator
 

@@ -45,7 +45,7 @@
           "uniqueItems": true,
           "items": {
             "type": "string",
-            "pattern": "^(\\.local/bin/[A-Za-z0-9][A-Za-z0-9._+-]*|\\.claude/cc)$"
+            "pattern": "^\\.local/bin/[A-Za-z0-9][A-Za-z0-9._+-]*$"
           }
         },
         "install": { "$ref": "#/$defs/install" }

@@ -28,7 +28,7 @@ tools:
 | `gh_extension` | `repository` | Extension repositories in `run_after_gh-extensions.sh.tmpl`, in `owner/repo` form. |
 | `skills` | `owner`, `repository` | Default GitHub source used by `skills sync`. The workspace organisation takes precedence over the default owner. See [Skills](skills.md). |
 
-Chezmoi preserves manifest order within each installer. For a wrapper or standalone script shipped here, list its home-relative destination under the tool's `files` and add its source under `dot_local/bin/`. The same mechanism declares the Claude launcher at `.claude/cc`. Package managers own package dependencies. If you maintain a fork, use the [fork overlay](fork-overlay.md) to replace the ordered tool or tap list.
+Chezmoi preserves manifest order within each installer. For a wrapper or standalone script shipped here, list its home-relative destination under the tool's `files` and add its source under `dot_local/bin/`. Package managers own package dependencies. If you maintain a fork, use the [fork overlay](fork-overlay.md) to replace the ordered tool or tap list.
 
 ## Add an installation mechanism
 
