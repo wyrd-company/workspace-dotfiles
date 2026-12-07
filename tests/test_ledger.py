@@ -23,8 +23,8 @@ class LedgerTests(unittest.TestCase):
         self.env = {key: value for key, value in os.environ.items() if not key.startswith(("LEDGER_", "T3CODE_"))}
         self.env.update(SKATE_STORE=str(self.root / "kv"), T3CODE_THREAD_ID="thr-1")
 
-    def ledger(self, *args, check=True, **settings):
-        result = subprocess.run(["bash", str(LEDGER), *args], env={**self.env, **settings},
+    def ledger(self, *args, check=True, input=None, **settings):
+        result = subprocess.run(["bash", str(LEDGER), *args], env={**self.env, **settings}, input=input,
                                 text=True, capture_output=True, timeout=60)
         if check:
             self.assertEqual(result.returncode, 0, result.stderr)
@@ -156,6 +156,91 @@ class LedgerTests(unittest.TestCase):
         self.ledger("acquire", "a:2", "--instructions", "x")
         self.ledger("acquire", "a:1", "--instructions", "x", LEDGER_DB="task-2")
         self.assertEqual(self.ledger("dbs").stdout, "task-2\t1\nthr-1\t2\n")
+
+    # --- export and import: two stores stand in for two machines ---
+
+    def other(self, *args, check=True, **settings):
+        return self.ledger(*args, check=check, SKATE_STORE=str(self.root / "kv-other"), **settings)
+
+    def seed(self):
+        self.ledger("--db", "svc", "acquire", "a:One", "--cleanup", "rm -r /x", "--verify", "test -d /x || exit 1")
+        self.ledger("--db", "svc", "acquire", "gh:repo/o/r", "--instructions", "Delete o/r when retired",
+                    T3CODE_THREAD_ID="thr-0")
+        self.ledger("--db", "svc", "handoff", "--to", "task-1", "gh:repo/o/r", T3CODE_THREAD_ID="thr-0")
+        self.ledger("--db", "task-1", "handoff", "--to", "svc", "gh:repo/o/r")
+
+    def test_export_import_round_trip_keeps_every_field(self):
+        self.seed()
+        before = json.loads(self.ledger("--db", "svc", "export").stdout)
+        self.assertEqual((before["ledger_export"], before["db"], before["exported_by"]), (1, "svc", "thr-1"))
+        self.assertIn("host", before)
+        result = self.other("--db", "svc", "import", input=json.dumps(before), T3CODE_THREAD_ID="thr-2")
+        self.assertEqual(result.stdout, "a:One -> svc\ngh:repo/o/r -> svc\n")
+        # The source is never released by an import; the command to do it is printed.
+        self.assertIn("ledger --db svc release a:One gh:repo/o/r\n", result.stderr)
+        self.assertEqual(len(self.records("--all")), 2)
+        after = json.loads(self.other("--db", "svc", "export").stdout)["entries"]
+        for record in after:
+            move = record["handoffs"].pop()
+            self.assertEqual((move["from"], move["to"], move["by"], move["via"]), ("svc", "svc", "thr-2", "import"))
+            self.assertEqual(move["from_host"], before["host"])
+            self.assertIn("at", move)
+        self.assertEqual(after, before["entries"])
+        self.assertEqual(len(before["entries"][1]["handoffs"]), 2)  # the existing history came along
+
+        # Running the printed command on the source finishes the move.
+        release = result.stderr.strip().splitlines()[-1].split()[1:]
+        self.ledger(*release)
+        self.assertEqual(self.records("--all"), [])
+
+    def test_export_chosen_keys(self):
+        self.seed()
+        exported = json.loads(self.ledger("--db", "svc", "export", "GH:repo/o/r").stdout)
+        self.assertEqual([r["key"] for r in exported["entries"]], ["gh:repo/o/r"])
+        self.assertIn("not in ledger svc", self.ledger("--db", "svc", "export", "a:none", check=False).stderr)
+
+    def test_import_refuses_to_overwrite_unless_told(self):
+        self.seed()
+        exported = self.ledger("--db", "svc", "export").stdout
+        self.other("--db", "svc", "acquire", "a:one", "--instructions", "local copy")
+        result = self.other("--db", "svc", "import", input=exported, check=False)
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("nothing imported", result.stderr)
+        self.assertIn("a:One", result.stderr)
+        records = json.loads(self.other("list", "--json", "--all").stdout)
+        self.assertEqual([(r["key"], r.get("instructions")) for r in records], [("a:one", "local copy")])
+        self.other("--db", "svc", "import", "--replace", input=exported)
+        records = json.loads(self.other("list", "--json", "--all").stdout)
+        self.assertEqual(sorted(r["key"] for r in records), ["a:One", "gh:repo/o/r"])
+        self.assertEqual(records[0]["cleanup"], "rm -r /x")
+
+    def test_import_from_a_file_and_from_list_json(self):
+        self.seed()
+        path = self.root / "svc.json"
+        path.write_text(self.ledger("--db", "svc", "list", "--json").stdout)  # a bare list: db per record, no host
+        result = self.other("--db", "new", "import", str(path))
+        self.assertIn("ledger --db svc release", result.stderr)
+        [record, _] = json.loads(self.other("--db", "new", "export").stdout)["entries"]
+        self.assertNotIn("db", record)
+        self.assertEqual({k: record["handoffs"][-1][k] for k in ("from", "to")}, {"from": "svc", "to": "new"})
+        self.assertNotIn("from_host", record["handoffs"][-1])
+
+    def test_import_into_its_own_ledger_has_nothing_to_release(self):
+        self.seed()
+        exported = self.ledger("--db", "svc", "export").stdout
+        result = self.ledger("--db", "svc", "import", "--replace", input=exported)
+        self.assertIn("nothing to release", result.stderr)
+        self.assertNotIn(" release ", result.stderr)
+
+    def test_import_rejects_what_is_not_an_export(self):
+        for text, message in (("nope", "parse error"), ('{"x": 1}', "not a ledger export"),
+                              ('[{"kind": "a"}]', "has no key"), ('[{"key": "bad key"}]', "bad key"),
+                              ('[{"key": "a:b"}, {"key": "A:B"}]', "holds a key twice")):
+            with self.subTest(text=text):
+                result = self.other("--db", "svc", "import", input=text, check=False)
+                self.assertEqual(result.returncode, 2)
+                self.assertIn(message, result.stderr)
+        self.assertEqual(self.other("dbs").stdout, "")
 
 
 if __name__ == "__main__":

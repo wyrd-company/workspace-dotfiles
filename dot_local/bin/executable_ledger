@@ -16,6 +16,8 @@ usage() {
 usage: ledger [--db DB] acquire KEY (--cleanup CMD | --instructions TEXT)... [--verify CMD] [--replace]
        ledger [--db DB] release [--missing-ok] [--all-dbs] KEY...
        ledger [--db DB] handoff --to DB KEY...
+       ledger [--db DB] export [KEY...]
+       ledger [--db DB] import [--replace] [FILE]
        ledger [--db DB] list [--all] [--json]
        ledger [--db DB] show KEY
        ledger [--db DB] clean [--dry-run] [KEY...]
@@ -31,6 +33,11 @@ acquire   record a resource. --cleanup is a shell command that removes it and is
           exits 0 while the resource exists and 1 once it is gone (any other status: unknown).
 release   forget a resource that is gone. Does not clean it up. --all-dbs releases it wherever it is.
 handoff   move resources to another ledger, the one now responsible for them.
+export    print the ledger (or the KEYs given) as JSON, with every field and the source db and machine.
+import    read an export (stdin, or FILE) into the ledger, records unchanged plus a handoff naming the source.
+          Refuses every entry if any KEY is already in the ledger, unless --replace. Never touches the
+          source: it prints the `ledger --db SRC release KEY...` to run there once the import is checked.
+          Moving machines: ssh SRC ledger --db X export | ledger --db X import
 clean     for each resource (all, or the KEYs given): release it if --verify says it is gone, else run
           --cleanup and release it if that succeeds. Resources with only instructions are printed and kept.
           Exits 1 if anything is left.
@@ -40,6 +47,17 @@ EOF
 fail() { printf 'ledger: %s\n' "$*" >&2; exit 2; }
 note() { printf 'ledger: %s\n' "$*" >&2; }
 now() { date -u +%Y-%m-%dT%H:%M:%SZ; }
+host() { hostname 2>/dev/null || uname -n; }
+store_id() { # names this store, so an import can tell whether its export came from the same one
+  local id_file="$store.id"
+  if [[ ! -s "$id_file" ]]; then
+    mkdir -p "$(dirname "$id_file")"
+    { cat /proc/sys/kernel/random/uuid 2>/dev/null || date +%s%N; } >"$id_file.$$" && mv -n "$id_file.$$" "$id_file"
+    rm -f "$id_file.$$"
+  fi
+  cat "$id_file"
+}
+who() { printf '%s' "${T3CODE_THREAD_ID:-${USER:-$(id -un)}}"; }
 
 # Skate lowercases database names and cuts them at a `/`, so every name is lowercased and each character outside
 # [a-z0-9._:%-] percent-encoded. Thread ids can hold `/` and `%`: a delegated task's is thread:delegated-task:...%3A...
@@ -212,6 +230,119 @@ cmd_handoff() {
   with_lock do_handoff "$db" "$to" "${keys[@]}"
 }
 
+do_export() { # db keys...
+  local db=$1 key value
+  shift
+  for key in "$@"; do get_value "$db" "$key" >/dev/null || fail "$key is not in ledger $db"; done
+  {
+    if [[ $# -gt 0 ]]; then
+      for key in "$@"; do get_value "$db" "$key"; done
+    else
+      entries "$db" | while IFS=$'\t' read -r key value; do [[ -z "$key" ]] || printf '%s\n' "$value"; done
+    fi
+  } | jq -s --arg db "$db" --arg host "$(host)" --arg ws "${WORKSPACE:-}" --arg at "$(now)" --arg by "$(who)" \
+    --arg store "$(store_id)" '
+    {ledger_export: 1, db: $db, host: $host, workspace: $ws, store: $store, exported_at: $at, exported_by: $by, entries: .}
+    | with_entries(select(.value != ""))'
+}
+
+cmd_export() {
+  local keys=() key tmp=""
+  for key in "$@"; do
+    [[ "$key" != -* ]] || fail "export: unknown option $key"
+    check_key "$key"; keys+=("$key")
+  done
+  check_db "$db"
+  with_lock do_export "$db" ${keys[@]+"${keys[@]}"} >"${tmp:=$(mktemp)}" || { rm -f "$tmp"; exit 2; }
+  [[ "$(jq '.entries | length' "$tmp")" -gt 0 ]] || note "ledger $db is empty"
+  cat "$tmp"; rm -f "$tmp"
+}
+
+do_import() { # db replace records-file
+  local db=$1 replace=$2 file=$3 key value conflicts=() n i
+  n=$(jq 'length' "$file")
+  for ((i = 0; i < n; i++)); do
+    key=$(jq -r --argjson i "$i" '.[$i].key' "$file")
+    if get_value "$db" "$key" >/dev/null; then conflicts+=("$key"); fi
+  done
+  if [[ ${#conflicts[@]} -gt 0 && "$replace" != true ]]; then
+    fail "already in ledger $db, nothing imported (pass --replace to overwrite): ${conflicts[*]}"
+  fi
+  for ((i = 0; i < n; i++)); do
+    key=$(jq -r --argjson i "$i" '.[$i].key' "$file")
+    value=$(jq -c --argjson i "$i" '.[$i]' "$file")
+    sk set "$key@$db" "$value" >/dev/null
+    # Read it back: the source is released on the strength of this check.
+    [[ "$(get_value "$db" "$key" | jq -c .)" == "$value" ]] || fail "$key did not read back from ledger $db"
+  done
+}
+
+cmd_import() {
+  local replace=false file="" input records
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --replace) replace=true ;;
+      -) [[ -z "$file" ]] || fail "import takes one FILE"; file=/dev/stdin ;;
+      -*) fail "import: unknown option $1" ;;
+      *) [[ -z "$file" ]] || fail "import takes one FILE"; file=$1 ;;
+    esac
+    shift
+  done
+  check_db "$db"
+  [[ -n "$file" || ! -t 0 ]] || fail "import reads an export from stdin or FILE: ledger --db X export | ledger --db X import"
+  input=$(cat -- "${file:-/dev/stdin}") || fail "import: cannot read ${file:-stdin}"
+  # An export is {ledger_export: 1, db, host, entries: [...]}. A bare array, as `list --json` prints, also works;
+  # its records carry their db, and the source machine is unknown.
+  records=$(jq -c --arg at "$(now)" --arg to "$db" --arg by "$(who)" --arg to_host "$(host)" --arg to_ws "${WORKSPACE:-}" '
+    def fail(m): error(m);
+    (if type == "array" then {entries: .}
+     elif type == "object" and .ledger_export == 1 then .
+     else fail("not a ledger export") end) as $x
+    | ($x.entries | if type == "array" then . else fail("entries is not a list") end)
+    | map(
+        if type != "object" or (.key | type) != "string" then fail("an entry has no key") else . end
+        | (.db // $x.db // "") as $from
+        | del(.db)
+        | .handoffs = ((.handoffs // []) + [{at: $at, from: $from, to: $to, by: $by,
+            from_host: ($x.host // ""), from_workspace: ($x.workspace // ""),
+            to_host: $to_host, to_workspace: $to_ws, via: "import"}
+            | with_entries(select(.value != ""))])
+        | {key: .key} + .)' <<<"$input" 2>&1) || fail "import: ${records#jq: error (at <stdin>:*): }"
+  local key keys=() tmp dupes
+  while IFS= read -r key; do keys+=("$key"); done < <(jq -r '.[].key' <<<"$records")
+  [[ ${#keys[@]} -gt 0 ]] || { note "nothing to import"; return 0; }
+  for key in "${keys[@]}"; do check_key "$key"; done
+  dupes=$(jq -r '[.[].key | ascii_downcase] | group_by(.) | map(select(length > 1)[0]) | join(" ")' <<<"$records")
+  [[ -z "$dupes" ]] || fail "import: the export holds a key twice: $dupes"
+  tmp=$(mktemp)
+  printf '%s\n' "$records" >"$tmp"
+  local rc=0
+  (with_lock do_import "$db" "$replace" "$tmp") || rc=$?
+  rm -f "$tmp"
+  [[ $rc -eq 0 ]] || exit "$rc"
+  for key in "${keys[@]}"; do echo "$key -> $db"; done
+  local src src_host src_store same_store=false
+  src_store=$(jq -r 'if type == "object" then .store // "" else "" end' <<<"$input")
+  [[ -n "$src_store" && "$src_store" == "$(store_id)" ]] && same_store=true
+  src=$(jq -r '[.[].handoffs[-1].from] | unique | join(" ")' <<<"$records")
+  src_host=$(jq -r 'if type == "object" then [.host, .workspace] | map(select(. != null and . != "")) | join(" / ") else "" end' <<<"$input")
+  note "imported ${#keys[@]} into $db and read each back. The source still holds them."
+  if [[ "$src" == "$db" && "$same_store" == true ]]; then
+    note "the export came from this ledger on this machine; there is nothing to release"
+  elif [[ -n "$src" && "$src" != *" "* ]]; then
+    if [[ "$same_store" == true ]]; then
+      note "once you have checked them, release them from ledger $src:"
+    else
+      note "once you have checked them here, release them on the source machine${src_host:+ ($src_host)}, not here:"
+    fi
+    printf 'ledger --db %q release' "$src" >&2
+    printf ' %q' "${keys[@]}" >&2
+    printf '\n' >&2
+  else
+    note "the entries came from several ledgers or none was named; release each on its source by hand"
+  fi
+}
+
 do_list() { # json dbs...
   local json=$1 d key value
   shift
@@ -334,6 +465,8 @@ case "$cmd" in
   acquire) check_db "$db"; cmd_acquire "$@" ;;
   release) cmd_release "$@" ;;
   handoff) check_db "$db"; cmd_handoff "$@" ;;
+  export) cmd_export "$@" ;;
+  import) cmd_import "$@" ;;
   list) cmd_list "$@" ;;
   show) cmd_show "$@" ;;
   clean) cmd_clean "$@" ;;
