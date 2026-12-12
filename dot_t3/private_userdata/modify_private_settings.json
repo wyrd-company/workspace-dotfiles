@@ -7,7 +7,8 @@
   favorites, providerModelPreferences, snoozePresets, defaultModelSelection and
   fallbackModelSelection are replaced as a whole.
   Each providerInstances entry sets only driver, displayName and enabled, so other instances
-  and any extra keys T3 stores on an instance stay.
+  and any extra keys T3 stores on an instance stay. A retired legacy providerInstances.grok
+  entry (driver "grok") is removed during the merge.
 */ -}}
 {{- $managed := `
 {
@@ -291,6 +292,14 @@
 {{- range $key, $value := $managed -}}
 {{-   if or (not (hasKey $config $key)) (ne (toJson (index $config $key)) (toJson $value)) -}}
 {{-     $_ := set $config $key $value -}}
+{{-     $changed = true -}}
+{{-   end -}}
+{{- end -}}
+{{- $providerInstances := index $config "providerInstances" -}}
+{{- if and (kindIs "map" $providerInstances) (hasKey $providerInstances "grok") -}}
+{{-   $legacyGrok := index $providerInstances "grok" -}}
+{{-   if and (kindIs "map" $legacyGrok) (eq (dig "driver" "" $legacyGrok) "grok") -}}
+{{-     $_ := unset $providerInstances "grok" -}}
 {{-     $changed = true -}}
 {{-   end -}}
 {{- end -}}

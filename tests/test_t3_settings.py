@@ -319,6 +319,34 @@ class SettingsTemplateTests(unittest.TestCase):
             self.assertIn("sidebarAutoSettleAfterDays", data)
             self.assertIsNone(data["sidebarAutoSettleAfterDays"])
 
+    def test_upgrade_from_legacy_grok_removes_retired_instance(self):
+        previous = {
+            "favorites": [
+                {"provider": "codex", "model": "gpt-6-luna"},
+                {"provider": "grok", "model": "grok-4.7"},
+                {"provider": "codex", "model": "gpt-6.2-astra"},
+            ],
+            "projectSettingsFolded": True,
+            "compactIdleThreads": True,
+            "idleCompaction": "beforeCacheExpires",
+            "linkedEnvironmentsEnabled": True,
+            "addProjectBaseDirectory": "/workspace",
+            "providerInstances": {
+                "antigravity": {"driver": "antigravity", "displayName": "Antigravity", "enabled": True, "usageAccess": "allowed"},
+                "grok": {"driver": "grok", "displayName": "Grok", "enabled": True},
+                "codex": {"driver": "codex", "usageAccess": "allowed"},
+            },
+            "theme": "system",
+        }
+        rendered = self.render(json.dumps(previous))
+        data = json.loads(rendered)
+        self.assert_owned(data)
+        self.assertNotIn("grok", data["providerInstances"])
+        self.assertEqual(data["providerInstances"]["codex"], previous["providerInstances"]["codex"])
+        self.assertEqual(data["providerInstances"]["antigravity"]["usageAccess"], "allowed")
+        self.assertEqual(data["theme"], "system")
+        self.assertEqual(self.render(rendered), rendered)
+
     def test_whitespace_only_stdin_is_replaced(self):
         data = json.loads(self.render("\n\n"))
         self.assert_owned(data)
