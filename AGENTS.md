@@ -8,6 +8,8 @@ The AWS CLI is configured for Cloudflare R2, one profile per bucket, with keys r
 
 Declare workspace tools in `.chezmoidata/tools.yml`. See [Tool manifest](docs/tools.md) for the schema and how to add a tool or installer.
 
+The approved agent model catalog lives in `models.yml`. See [Model catalog](docs/models.md) for how to fetch current Artificial Analysis numbers and recompute `pareto` when updating models.
+
 Deck, the Discord conversation CLI, is configured from `.chezmoidata/deck.yml`. See `docs/deck.md`.
 
 The `seek` CLI sends searches to the Seek server in `.chezmoidata/seek.yml`, with a client token read from OpenBao through the Wyrwood socket. See `docs/seek.md`.
