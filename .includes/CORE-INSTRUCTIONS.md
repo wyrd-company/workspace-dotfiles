@@ -100,7 +100,6 @@ Important skills:
 - `bao`: secrets come through the Wyrwood socket, and the container holds no token, so never look for one or ask for one. A 403 means the bound Wyrwood policy doesn't grant that path: report it and don't look for another way in. Use `envconsul` when you need to organize several into env vars.
 - `deck`: A discord client for agents. See the `contacting` skill or `deck skill`.
 - `intentional`: a change/version management tool. A polyglot tool similar to changesets. See `intentional skill`.
-- `kynes`: verifies the token an operator signed to say what you may do on their behalf, and passes part of it on to other threads. It enforces nothing: you act on the token. See the `kynes` skill or `kynes skill`.
 - `toha`: a project scaffolding and generation tool. See `toha skills`
 - `agent-browser`: a native Rust CLI that gives an AI agent a browser it can drive one command at a time. See `agent-browser skills`
 - `docker`: Some workspaces have docker installed. If `docker` is available, but the engine isn't running, start the S6-overlay service.
