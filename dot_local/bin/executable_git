@@ -361,7 +361,8 @@ run_as_bot() {
     return
   }
   # The bot is a GitHub App, which has no SSH key: Git gets its credentials, and HTTPS in place of SSH, for this
-  # owner's repositories only. A push to any other meets git-ssh-guard or has no credentials, and fails.
+  # owner's repositories only. Git matches them to the address it pushes to, whatever `origin` or its push URL says,
+  # so a push to any other meets git-ssh-guard or has no credentials, and fails.
   github="https://github.com/$owner"
   export GH_LOGIN=$login  # the App git-credential-automation mints a token for
   export GIT_COMMITTER_NAME="$login" GIT_COMMITTER_EMAIL="$email" GIT_SSH_COMMAND="$self_dir/git-ssh-guard"

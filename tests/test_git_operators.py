@@ -473,7 +473,9 @@ class GitOperatorTests(unittest.TestCase):
         result = self.set_token()
         self.assertIn("Directive: open a pull request", result.stdout)
         self.assertIn("commits as agent[bot] in wyrd-company repositories", result.stdout)
-        self.assertEqual(self.run_git("operator", thread=True, check=True).stdout.strip(), "agent[bot]")
+        told = self.run_git("operator", "bot", thread=True, check=True).stdout
+        self.assertIn("commits as agent[bot]", told)
+        self.assertIn("Directive: open a pull request", told)
         kept = self.home / ".local/state/git-operators/bots/test-thread"
         self.assertEqual(kept.stat().st_mode & 0o777, 0o600)
         self.run_git(
@@ -513,6 +515,41 @@ class GitOperatorTests(unittest.TestCase):
             self.assertIn("SSH push requires an operator", result.stderr)
         self.run_git("push", "-q", str(self.remote), "HEAD:refs/heads/by-bot", thread=True, check=True)
 
+    def test_bot_credentials_follow_the_address_pushed_to(self):
+        """Git asks for credentials for the address it pushes to, not for `origin`; a hook under the push asks as it does."""
+        helper = self.bin / "git-credential-automation"
+        helper.write_text('#!/bin/sh\necho username=x\necho "password=for $GH_LOGIN"\n')
+        hook = self.repo / ".git/hooks/pre-push"
+        hook.write_text('#!/bin/sh\nprintf "url=%s\\n\\n" "$ASK" | git credential fill >"$ANSWER"\nexit 0\n')
+        for script in (helper, hook):
+            script.chmod(0o755)
+        self.set_token()
+        answer = self.root / "answer"
+        for address, served in (
+            ("https://github.com/wyrd-company/example.git", True),
+            ("https://github.com/another-owner/example.git", False),
+            ("https://github.com/wyrd-company-2/example.git", False),
+            ("https://github.com/wyrd-company/../another-owner/example.git", False),
+            ("https://example.test/wyrd-company/example.git", False),
+        ):
+            with self.subTest(address=address):
+                self.run_git("push", str(self.remote), "HEAD:refs/heads/by-bot", thread=True, check=True,
+                             settings={"ASK": address, "ANSWER": str(answer)})
+                self.assertEqual("password=for agent[bot]" in answer.read_text(), served)
+
+    def test_a_bot_is_no_operator(self):
+        """Callers of `git operator show` take what it prints for an operator to copy or compare."""
+        self.set_token()
+        result = self.run_git("operator", "show", thread=True)
+        self.assertEqual((result.returncode, result.stdout), (1, ""))
+        self.assertIn("git operator bot", result.stderr)
+        copied = self.run_git("operator", "set", "--from", "test-thread", settings={"T3CODE_THREAD_ID": "other-thread"})
+        self.assertIn("no registered operator to copy", copied.stderr)
+        revoked = self.run_git("operator", "bot", thread=True, settings={"REVOKED": "yes"})
+        self.assertEqual((revoked.returncode, revoked.stdout), (1, ""))
+        self.run_git("operator", "set", "person", thread=True, check=True)
+        self.assertEqual(self.run_git("operator", "bot", thread=True).returncode, 1)
+
     def test_a_token_that_gives_no_bot_is_not_kept(self):
         for token, settings, why in (
             ("", {}, "put the token in KYNES_TOKEN"),
@@ -524,7 +561,7 @@ class GitOperatorTests(unittest.TestCase):
                 result = self.set_token(token, settings, check=False)
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn(why, result.stderr)
-                self.assertNotEqual(self.run_git("operator", thread=True).returncode, 0)
+                self.assertNotEqual(self.run_git("operator", "bot", thread=True).returncode, 0)
                 self.assert_requires_operator("commit", "--allow-empty", "-m", "blocked", thread=True)
 
     def test_registered_operator_takes_the_place_of_the_bot(self):

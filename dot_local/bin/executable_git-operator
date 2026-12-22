@@ -13,11 +13,12 @@ log_file="$state_dir/log"
 
 usage() {
   cat <<'EOF'
-usage: git operator [show]                   print who this thread commits as: its operator, or its agent's bot
+usage: git operator [show]                   print the operator this thread is registered to
        git operator set <handle>             register the operator the user named
        git operator set --from <thread-id>   copy the operator of the thread that started this one
        git operator set --replace <handle>   change the operator (the thread changed hands)
        git operator set --token              commit as your agent's bot, with the Kynes token in KYNES_TOKEN
+       git operator bot                      print the bot this thread commits as, and what its token says
        git operator list                     list known operators
 
 The thread is $T3CODE_THREAD_ID. Register only a handle the user gave you, or one copied
@@ -101,13 +102,25 @@ case "$cmd" in
   show)
     require_thread
     handle=$(lookup "$T3CODE_THREAD_ID")
-    bot=$(thread_file "$bots_dir" "$T3CODE_THREAD_ID")
-    if [ -z "$handle" ] && [ -r "$bot" ]; then handle=$(head -n1 "$bot"); fi
     if [ -z "$handle" ]; then
       echo "git operator: no operator is registered for thread $T3CODE_THREAD_ID" >&2
+      if [ -r "$(thread_file "$bots_dir" "$T3CODE_THREAD_ID")" ]; then
+        echo "     It holds a Kynes token to commit as its agent's bot: git operator bot" >&2
+      fi
       exit 1
     fi
     echo "$handle"
+    ;;
+  bot)  # apart from `show`, whose callers take what it prints for an operator to copy or compare
+    require_thread
+    bot=$(thread_file "$bots_dir" "$T3CODE_THREAD_ID")
+    if [ -n "$(lookup "$T3CODE_THREAD_ID")" ] || [ ! -r "$bot" ]; then
+      echo "git operator: thread $T3CODE_THREAD_ID does not commit as a bot" >&2
+      exit 1
+    fi
+    { read -r login && read -r _ && read -r token; } <"$bot"
+    says=$(KYNES_TOKEN=$token kynes verify) || { echo "git operator: its token no longer lets it commit as $login" >&2; exit 1; }
+    printf 'This thread commits as %s, as its Kynes token says:\n\n%s\n' "$login" "$says"
     ;;
   list)
     for f in "$operators_dir"/*; do
