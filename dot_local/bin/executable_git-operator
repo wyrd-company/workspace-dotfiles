@@ -73,8 +73,8 @@ set_token() { # keep the Kynes token in KYNES_TOKEN, with the name and email of 
     return
   fi
   # Shows the agent what the token says, with the directives it must follow
-  kynes verify || { echo "git operator: the token was not kept." >&2; exit 1; }
-  owner=$(kynes verify --json | jq -r '[.grants[] | select(.name == "commit-as-bot").value][0] // empty')
+  kynes verify --no-offline || { echo "git operator: the token was not kept." >&2; exit 1; }
+  owner=$(kynes verify --no-offline --json | jq -r '[.grants[] | select(.name == "commit-as-bot").value][0] // empty')
   if [ -z "$owner" ]; then
     echo "git operator: the token holds no commit-as-bot grant, so it was not kept." >&2
     exit 1
@@ -119,7 +119,7 @@ case "$cmd" in
       exit 1
     fi
     { read -r login && read -r _ && read -r token; } <"$bot"
-    says=$(KYNES_TOKEN=$token kynes verify) || { echo "git operator: its token no longer lets it commit as $login" >&2; exit 1; }
+    says=$(KYNES_TOKEN=$token kynes verify --no-offline) || { echo "git operator: its token no longer lets it commit as $login" >&2; exit 1; }
     printf 'This thread commits as %s, as its Kynes token says:\n\n%s\n' "$login" "$says"
     ;;
   list)

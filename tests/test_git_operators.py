@@ -42,15 +42,16 @@ class GitOperatorTests(unittest.TestCase):
         )
         automation.chmod(0o755)
         # A token is any text here: "good" is valid and grants wyrd-company, "other" is valid without the grant.
+        # It answers only a check that a client set to work offline cannot turn into one without the revocations.
         kynes = self.bin / "kynes"
         kynes.write_text(
             '#!/bin/sh\n'
             'case "$KYNES_TOKEN${REVOKED:-}" in good|other) ;; *) echo "error: the token is not valid" >&2; exit 1 ;; esac\n'
             'case "$KYNES_TOKEN $*" in\n'
-            '  "good verify --json") echo \'{"grants":[{"name":"merge","value":"a"},{"name":"commit-as-bot","value":"wyrd-company"}]}\' ;;\n'
-            '  "other verify --json") echo \'{"grants":[{"name":"merge","value":"a"}]}\' ;;\n'
-            '  *" verify") echo "Directive: open a pull request" ;;\n'
-            '  "good verify --grant commit-as-bot=wyrd-company") ;;\n'
+            '  "good verify --no-offline --json") echo \'{"grants":[{"name":"merge","value":"a"},{"name":"commit-as-bot","value":"wyrd-company"}]}\' ;;\n'
+            '  "other verify --no-offline --json") echo \'{"grants":[{"name":"merge","value":"a"}]}\' ;;\n'
+            '  *" verify --no-offline") echo "Directive: open a pull request" ;;\n'
+            '  "good verify --no-offline --grant commit-as-bot=wyrd-company") ;;\n'
             '  *) echo "error: the grant is not held" >&2; exit 4 ;;\n'
             'esac\n'
         )

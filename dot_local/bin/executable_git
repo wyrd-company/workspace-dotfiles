@@ -346,7 +346,8 @@ find_owner() { # set `owner` to the GitHub owner of `origin`, or to nothing
 }
 
 # Run git as the bot of this thread's agent, when the thread's Kynes token grants it for the owner of
-# `origin`. The token is checked on every call, so a revoked or expired one stops the next commit or push.
+# `origin`. The token is checked on every call, so a revoked or expired one stops the next commit or push;
+# --no-offline, as a client set to work offline would skip the revocations.
 # Says why and returns when it may not.
 run_as_bot() {
   local login email token github
@@ -356,7 +357,7 @@ run_as_bot() {
     echo "git: this thread commits as $login only in GitHub repositories, and 'origin' is not one." >&2
     return
   fi
-  KYNES_TOKEN=$token kynes verify --grant "commit-as-bot=$owner" >/dev/null || {
+  KYNES_TOKEN=$token kynes verify --no-offline --grant "commit-as-bot=$owner" >/dev/null || {
     echo "git: this thread's Kynes token does not let it commit or push as $login for '$owner'." >&2
     return
   }
