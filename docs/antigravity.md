@@ -1,6 +1,6 @@
 # Antigravity
 
-The [Antigravity CLI](https://antigravity.google/product/cli) (`agy`) is installed by the `antigravity-cli` devcontainer feature. It signs in with a personal Google subscription, once, and keeps the OAuth token in `~/.gemini`, a workspace mount (`state/antigravity`). It does not use Xolotl: the gateway mode cannot carry subscription traffic.
+The [Antigravity CLI](https://antigravity.google/product/cli) (`agy`) is installed by the `antigravity-cli` devcontainer feature. It signs in with a personal Google subscription, once, and keeps the OAuth token in `~/.gemini`, a workspace mount (`state/antigravity`). By default, T3 Code's locked policy pins `HTTPS_PROXY` to a loopback bridge for every Antigravity instance. This routes model traffic through [Xolotl's HTTPS forward proxy](https://github.com/wyrd-company/workspace-ansible/blob/main/README.md#L16) without changing Google subscription sign-in.
 
 ## What the dotfiles set
 
