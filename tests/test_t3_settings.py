@@ -39,7 +39,11 @@ PROVIDER_MODEL_PREFERENCES = {
             "claude-opus-4-8",
             "claude-opus-5",
             "claude-fable-5",
-            "claude-fable-5-1"
+            "claude-fable-5-1",
+            "anthropic/claude-opus-5.6",
+            "anthropic/claude-opus-5.6-batch",
+            "anthropic/claude-sonnet-5.6",
+            "anthropic/claude-sonnet-5.6-batch"
         ],
         "modelOrder": []
     },
