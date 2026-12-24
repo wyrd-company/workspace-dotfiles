@@ -71,7 +71,8 @@ def pushed_files(directory):
         paths = {directory / name for name in listed.stdout.split("\0") if name}
     else:
         paths = directory.rglob("*")
-    return sorted(path for path in paths if path.is_file())
+    # A link that leads outside the directory would send a file nobody chose to push.
+    return sorted(path for path in paths if path.is_file() and path.resolve().is_relative_to(directory))
 
 
 def push(sandbox, directory):

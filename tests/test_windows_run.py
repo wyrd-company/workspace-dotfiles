@@ -142,6 +142,15 @@ class WindowsRunTests(unittest.TestCase):
         _, events = self.run_command("--push", str(source), "--", "app.exe")
         self.assertEqual(events[2], ["copy", [".gitignore", "sub/new", "tracked"], "C:/push.zip"])
 
+    def test_push_leaves_out_a_link_to_a_file_outside_the_directory(self):
+        source = self.root / "source"
+        source.mkdir()
+        (source / "real").write_text("in")
+        (source / "inside").symlink_to("real")
+        (source / "outside").symlink_to(self.root / "modal.py")
+        _, events = self.run_command("--push", str(source), "--", "app.exe")
+        self.assertEqual(events[2], ["copy", ["inside", "real"], "C:/push.zip"])
+
     def test_a_failed_push_stops_before_the_command_and_deletes_the_machine(self):
         result, events = self.run_command("--push", str(self.root / "bin"), "--", "app.exe", TEST_TAR="1")
         self.assertEqual(result.returncode, 2)

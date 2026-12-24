@@ -7,7 +7,7 @@ windows-run -- cmd /c ver
 windows-run --push . -- powershell -NoProfile -ExecutionPolicy Bypass -File check.ps1
 ```
 
-- **`--push DIR`** copies a directory to `C:\work`, where the command runs. In a Git checkout it copies the files Git tracks or does not ignore, without Git metadata.
+- **`--push DIR`** copies a directory to `C:\work`, where the command runs. In a Git checkout it copies the files Git tracks or does not ignore, without Git metadata. It leaves out a link to a file outside the directory.
 - **`--timeout SECS`** limits the command, 600 by default. A command that runs out of time exits 124.
 - **`--memory MIB`** sets the machine's memory, 4096 by default.
 - **Exit code.** Windows exit codes are 32 bits and a shell keeps 8. A code outside 0 to 255 becomes 1, and the last line on standard error gives the original.
