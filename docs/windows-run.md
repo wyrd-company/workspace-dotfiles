@@ -22,6 +22,8 @@ The machine is deleted when the command ends, fails or is interrupted. If `windo
 
 The command reads the Modal token from OpenBao on each call. A `MODAL_TOKEN_ID` or `MODAL_TOKEN_SECRET` already in the environment is used as is.
 
+Set the workspace budget in the Modal dashboard, under **Settings → Usage & Billing**, to the plan's free monthly credit. Modal then stops work at that amount, so no run can cost money.
+
 Create a service user in the Modal dashboard under **Settings → Service users**, and give it Contributor on the environment. Store its token on the OpenBao server, in the `wyrwood` namespace (see [vault.md](vault.md)):
 
 ```bash
