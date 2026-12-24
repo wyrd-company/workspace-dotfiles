@@ -26,7 +26,7 @@ The GitHub Apps agents act as come from workspace-ansible's map keyed by organis
 
 ## Git identity (operators)
 
-Devcontainers are shared by several humans, and every commit and push must name the operator who asked for it, so that operators get credit for their agents' work. Work that no person started may carry the agent's bot instead, when an operator's Kynes token grants it. Operators are declared in `.chezmoidata/operators.yml` (a fork overrides them in `.chezmoidata/zz-fork/`); `run_onchange_after_git-operators.sh.tmpl` renders a `git-<handle>` wrapper, an operator env file and the GitHub .pub for each.
+Devcontainers are shared by several humans. Agent commits and pushes name the operator who asked for the work, so that operators get credit for it. Work that no person started may carry the agent's bot instead, when an operator's Kynes token grants it. Operators are declared in `.chezmoidata/operators.yml` (a fork overrides them in `.chezmoidata/zz-fork/`); `run_onchange_after_git-operators.sh.tmpl` renders a `git-<handle>` wrapper, an operator env file and the GitHub .pub for each.
 
 `~/.local/bin/git` is a shim in front of the real git. It is the one place that applies an identity (name, email chosen by the GitHub owner of `origin`, and the SSH key in the forwarded ssh-agent), and it picks the operator from:
 

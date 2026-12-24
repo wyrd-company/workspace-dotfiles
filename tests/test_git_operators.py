@@ -241,12 +241,18 @@ class GitOperatorTests(unittest.TestCase):
         runtime = self.home / ".t3/runtime/versions/test/t3"
         runtime.parent.mkdir(parents=True)
         shutil.copy2(bash, runtime)
+        other_t3 = self.bin / "t3"
+        shutil.copy2(bash, other_t3)
         for mode in ("serve", "__process-launcher", "other"):
             (self.root / mode).write_text('"$@"\nexit $?\n')
 
-        def invoke(parent, mode, *args, **settings):
+        def invoke(parent, mode, *args, shell=False, **settings):
+            command = [str(self.bin / "git"), "-C", str(self.repo), *args]
+            if shell:
+                # Keep a shell between the runtime and Git until Git exits.
+                command = [bash, "-c", '"$@"\nexit $?', "bash", *command]
             return subprocess.run(
-                [str(parent), mode, str(self.bin / "git"), "-C", str(self.repo), *args],
+                [str(parent), mode, *command],
                 cwd=self.root, env={**self.env, **T3_SNAPSHOT_IDENTITY, **settings},
                 text=True, capture_output=True, timeout=10,
             )
@@ -271,8 +277,9 @@ class GitOperatorTests(unittest.TestCase):
                 self.assertTrue(commit.endswith("\n\nsnapshot\n"))
 
         blocked = (
-            invoke(bash, "serve", *snapshot),
+            invoke(other_t3, "serve", *snapshot),
             invoke(runtime, "other", *snapshot),
+            invoke(runtime, "serve", *snapshot, shell=True),
             invoke(runtime, "serve", "commit", "--allow-empty", "-m", "blocked"),
             invoke(runtime, "serve", "push", "--dry-run", "origin", "HEAD"),
             invoke(runtime, "serve", *snapshot, T3CODE_THREAD_ID=""),
