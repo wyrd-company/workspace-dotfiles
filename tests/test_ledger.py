@@ -265,6 +265,24 @@ class LedgerTests(unittest.TestCase):
         self.assertEqual(list((cdpath_root / "scratch").iterdir()), [])
         self.ledger("clean", f"dir:{created}")
 
+        dash_dir = work / "-"
+        dash_dir.mkdir()
+        oldpwd = self.root / "oldpwd"
+        oldpwd.mkdir()
+        dash_result = subprocess.run(
+            ["bash", str(LEDGER), "scratch", "--dir", "-"],
+            cwd=work,
+            env={**self.env, "OLDPWD": str(oldpwd)},
+            text=True,
+            capture_output=True,
+            timeout=60,
+        )
+        self.assertEqual(dash_result.returncode, 0, dash_result.stderr)
+        dash_created = Path(dash_result.stdout.strip())
+        self.assertEqual(dash_created.parent, dash_dir.resolve())
+        self.assertEqual(list(oldpwd.iterdir()), [])
+        self.ledger("clean", f"dir:{dash_created}")
+
         newline_dir = work / "scratch\n"
         newline_dir.mkdir()
         bad = self.ledger("scratch", "--dir", str(newline_dir), check=False)

@@ -162,6 +162,7 @@ cmd_scratch() {
   [[ -n "$parent" ]] || fail "scratch: --dir requires a path"
   check_db "$db"
   [[ -d "$parent" ]] || fail "scratch: $parent is not a directory"
+  [[ "$parent" == /* ]] || parent="./$parent"
   parent=$(CDPATH= cd -P -- "$parent" >/dev/null && { pwd -P && printf x; })
   parent=${parent%$'\nx'}
   local prefix=${parent%/} kind=dir
