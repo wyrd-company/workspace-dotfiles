@@ -29,7 +29,7 @@ if [[ ! $package =~ ^(@[a-z0-9][a-z0-9._-]*/)?[a-z0-9][a-z0-9._-]*$ ]]; then
   printf 'npm-bootstrap: use an npm package name without a version, such as @example/widget.\n' >&2
   exit 2
 fi
-if [[ ! $repository =~ ^[a-zA-Z0-9][a-zA-Z0-9-]*/[a-zA-Z0-9._-]+$ ]]; then
+if [[ ! $repository =~ ^[a-zA-Z0-9][a-zA-Z0-9-]*/[a-zA-Z0-9._-]+$ || $repository == *.git ]]; then
   printf 'npm-bootstrap: use a GitHub repository in owner/repository form.\n' >&2
   exit 2
 fi
@@ -49,10 +49,17 @@ if ! npm_version=$(npm --version) || [[ ! $npm_version =~ ^([0-9]+)\.([0-9]+)\. 
 fi
 
 sign_out() {
+  local signed_out=true
+  # Let Ctrl-C stop npm logout while keeping the exit trap running.
+  trap : HUP INT TERM
   if [[ -s $NPM_CONFIG_USERCONFIG ]] && ! npm logout >/dev/null 2>&1; then
+    signed_out=false
+  fi
+  trap '' HUP INT TERM
+  rm -rf -- "$folder"
+  if [[ $signed_out == false ]]; then
     printf 'npm-bootstrap: could not sign out. Revoke the login token at https://www.npmjs.com/settings/~/tokens\n' >&2
   fi
-  rm -rf "$folder"
 }
 
 # Keep the interactive login in a private directory instead of the shared ~/.npmrc.

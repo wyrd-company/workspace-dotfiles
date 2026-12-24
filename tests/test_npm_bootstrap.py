@@ -16,6 +16,7 @@ NPM_STUB = """#!/usr/bin/env python3
 import json
 import os
 from pathlib import Path
+import signal
 import sys
 
 args = sys.argv[1:]
@@ -54,6 +55,10 @@ elif command == "trust":
         sys.exit("npm error: a trusted publisher already exists")
 elif command == "logout":
     assert config.read_text() == "test login only"
+    if case == "interrupted-logout":
+        assert os.isatty(0)
+        os.killpg(os.getpgrp(), signal.SIGINT)
+        sys.exit(130)
 else:
     sys.exit(f"Unexpected npm invocation: {args!r}")
 """
@@ -106,7 +111,7 @@ class NpmBootstrapTests(unittest.TestCase):
         self.assertEqual(self.npmrc.read_text(), "# shared user config\n")
 
     def test_new_package_is_published_and_trusted(self):
-        result = self.run_bootstrap(PACKAGE, REPOSITORY)
+        result = self.run_bootstrap(PACKAGE, REPOSITORY, NPM_TEST_VERSION="11.15.0")
         self.assertEqual(result.returncode, 0, result.stdout)
         self.assertEqual(self.calls(), [
             ["--version"], ["login"], ["whoami"],
@@ -122,6 +127,7 @@ class NpmBootstrapTests(unittest.TestCase):
         self.assertEqual(manifest["repository"]["url"], f"git+https://github.com/{REPOSITORY}.git")
         self.assertIn("empty placeholder", (self.root / "published.md").read_text())
         self.assertIn("expires in two days", result.stdout)
+        self.assertNotIn("could not sign out", result.stdout)
         self.assert_clean()
 
     def test_existing_package_is_not_republished(self):
@@ -136,7 +142,14 @@ class NpmBootstrapTests(unittest.TestCase):
                 if status:
                     self.assertIn("could not add the trusted publisher", result.stdout)
                     self.assertNotIn("Done.", result.stdout)
+                self.assertNotIn("could not sign out", result.stdout)
                 self.assert_clean()
+
+    def test_interrupted_sign_out_removes_credentials_and_warns(self):
+        result = self.run_bootstrap(PACKAGE, REPOSITORY, case="interrupted-logout")
+        self.assertEqual(self.calls()[-1], ["logout"], result.stdout)
+        self.assert_clean()
+        self.assertIn("could not sign out. Revoke the login token", result.stdout)
 
     def test_registry_error_does_not_publish_or_add_publisher(self):
         result = self.run_bootstrap(PACKAGE, REPOSITORY, case="lookup-error")
@@ -157,17 +170,23 @@ class NpmBootstrapTests(unittest.TestCase):
         self.assert_clean()
 
     def test_old_npm_is_rejected_before_login(self):
-        result = self.run_bootstrap(PACKAGE, REPOSITORY, NPM_TEST_VERSION="11.14.0")
-        self.assertEqual(result.returncode, 1, result.stdout)
-        self.assertIn("install npm 11.15.0 or later", result.stdout)
-        self.assertEqual(self.calls(), [["--version"]])
-        self.assert_clean()
+        for version in ("10.9.0", "11.14.0"):
+            with self.subTest(version=version):
+                (self.root / "calls").unlink(missing_ok=True)
+                result = self.run_bootstrap(PACKAGE, REPOSITORY, NPM_TEST_VERSION=version)
+                self.assertEqual(result.returncode, 1, result.stdout)
+                self.assertIn("install npm 11.15.0 or later", result.stdout)
+                self.assertEqual(self.calls(), [["--version"]])
+                self.assert_clean()
 
     def test_help_and_invalid_invocations_do_not_contact_npm(self):
         for args, status, message in (
             (("--help",), 0, "Usage: npm-bootstrap"),
             ((), 2, "Usage: npm-bootstrap"),
             ((PACKAGE + "@latest", REPOSITORY), 2, "without a version"),
+            ((PACKAGE, f"https://github.com/{REPOSITORY}"), 2, "owner/repository"),
+            ((PACKAGE, f"{REPOSITORY}.git"), 2, "owner/repository"),
+            ((PACKAGE, REPOSITORY, ".github/workflows/release.yml"), 2, "workflow filename"),
             ((PACKAGE, REPOSITORY), 2, "run this in a terminal"),
         ):
             with self.subTest(args=args):
