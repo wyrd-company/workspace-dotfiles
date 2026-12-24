@@ -162,11 +162,12 @@ cmd_scratch() {
   [[ -n "$parent" ]] || fail "scratch: --dir requires a path"
   check_db "$db"
   [[ -d "$parent" ]] || fail "scratch: $parent is not a directory"
-  parent=$(cd -P -- "$parent" && pwd -P)
+  parent=$(CDPATH= cd -P -- "$parent" >/dev/null && { pwd -P && printf x; })
+  parent=${parent%$'\nx'}
   local prefix=${parent%/} kind=dir
   [[ "$is_file" == true ]] && kind=file
   check_key "$kind:$prefix/agent.XXXXXXXX"
-  local path qpath key cleanup verify record rc=0
+  local path qpath key cleanup verify record="" rc=0
   if [[ "$is_file" == true ]]; then
     path=$(mktemp "$prefix/agent.XXXXXXXX")
     qpath=$(printf '%q' "$path")
@@ -179,8 +180,10 @@ cmd_scratch() {
     verify="test -d $qpath"
   fi
   key="$kind:$path"
-  record=$(make_record "$db" "$key" "$cleanup" "" "$verify")
-  with_lock do_acquire "$db" "$key" false "$record" || rc=$?
+  record=$(make_record "$db" "$key" "$cleanup" "" "$verify") || rc=$?
+  if [[ $rc -eq 0 ]]; then
+    with_lock do_acquire "$db" "$key" false "$record" || rc=$?
+  fi
   if [[ $rc -ne 0 ]]; then
     rm -rf -- "$path"
     exit "$rc"

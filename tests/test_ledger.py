@@ -228,18 +228,50 @@ class LedgerTests(unittest.TestCase):
         self.assertIn("ledger [--db DB] scratch", help_out.stdout)
 
     def test_scratch_removes_created_path_when_acquire_fails(self):
-        parent = self.root / "fail-parent"
-        parent.mkdir()
-        fake_bin = self.root / "fake-bin"
-        fake_bin.mkdir()
-        fake_skate = fake_bin / "skate"
-        fake_skate.write_text("#!/bin/sh\necho 'simulated skate failure' >&2\nexit 1\n")
-        fake_skate.chmod(0o755)
-        result = self.ledger("scratch", "--dir", str(parent), check=False,
-                             PATH=f"{fake_bin}:{self.env['PATH']}")
-        self.assertEqual(result.returncode, 2)
-        self.assertIn("simulated skate failure", result.stderr)
-        self.assertEqual(list(parent.iterdir()), [])
+        for tool in ("skate", "jq"):
+            for extra in ([], ["--file"]):
+                with self.subTest(tool=tool, extra=extra):
+                    parent = self.root / f"fail-parent-{tool}-{'file' if extra else 'dir'}"
+                    parent.mkdir()
+                    fake_bin = self.root / f"fake-bin-{tool}-{'file' if extra else 'dir'}"
+                    fake_bin.mkdir()
+                    fake_tool = fake_bin / tool
+                    fake_tool.write_text(f"#!/bin/sh\necho 'simulated {tool} failure' >&2\nexit 1\n")
+                    fake_tool.chmod(0o755)
+                    result = self.ledger("scratch", *extra, "--dir", str(parent), check=False,
+                                         PATH=f"{fake_bin}:{self.env['PATH']}")
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn(f"simulated {tool} failure", result.stderr)
+                    self.assertEqual(result.stdout, "")
+                    self.assertEqual(list(parent.iterdir()), [])
+
+    def test_scratch_ignores_cdpath_and_rejects_trailing_newline_dir(self):
+        cdpath_root = self.root / "cdpath-root"
+        (cdpath_root / "scratch").mkdir(parents=True)
+        work = self.root / "work"
+        local_scratch = work / "scratch"
+        local_scratch.mkdir(parents=True)
+        result = subprocess.run(
+            ["bash", str(LEDGER), "scratch", "--dir", "scratch"],
+            cwd=work,
+            env={**self.env, "CDPATH": str(cdpath_root)},
+            text=True,
+            capture_output=True,
+            timeout=60,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        created = Path(result.stdout.strip())
+        self.assertEqual(created.parent, local_scratch.resolve())
+        self.assertEqual(list((cdpath_root / "scratch").iterdir()), [])
+        self.ledger("clean", f"dir:{created}")
+
+        newline_dir = work / "scratch\n"
+        newline_dir.mkdir()
+        bad = self.ledger("scratch", "--dir", str(newline_dir), check=False)
+        self.assertEqual(bad.returncode, 2)
+        self.assertIn("bad key", bad.stderr)
+        self.assertEqual(list(local_scratch.iterdir()), [])
+        self.assertEqual(list(newline_dir.iterdir()), [])
 
 
 if __name__ == "__main__":
