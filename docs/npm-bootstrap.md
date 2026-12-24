@@ -10,9 +10,9 @@ npm-bootstrap @example/widget example/widget
 
 Supply the npm package name and the GitHub repository in `owner/repository` form. The workflow defaults to `release.yml`. To use another workflow, pass its filename under `.github/workflows` as the third argument, such as `publish.yml`.
 
-Approve the login and any publish or publisher requests from npm in the browser. The command signs out when it exits and removes its temporary npm configuration. If it reports a sign-out failure, revoke the login token on the [npm access tokens page](https://www.npmjs.com/settings/~/tokens).
+Approve the login and any publish or publisher requests from npm in the browser. On exit, the command attempts to sign out and removes its temporary npm configuration. The npm login session expires within two hours if sign-out fails.
 
-Run the first release through the workflow within two days, before npm expires the unused publisher. If the placeholder was published but adding the publisher failed, rerun the command once npm lists the package. npm accepts one trusted publisher per package. If one already exists, check whether it points to the intended workflow in the package's npm access settings.
+Run the first release through the workflow within two days, before npm expires the unused publisher. If the placeholder was published but adding the publisher failed, rerun the command once npm lists the package. If npm reports that a publisher already exists, check whether it points to the intended workflow in the package's npm access settings.
 
 The command exits with status 0 on success, 2 for invalid usage or a missing terminal, and a nonzero status for installation, npm or setup errors. Tests can set `NPM_BOOTSTRAP_REGISTRY` to override the default registry, `https://registry.npmjs.org/`.
 

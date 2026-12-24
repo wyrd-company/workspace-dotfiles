@@ -58,7 +58,6 @@ elif command == "logout":
     if case == "interrupted-logout":
         assert os.isatty(0)
         os.killpg(os.getpgrp(), signal.SIGINT)
-        sys.exit(130)
 else:
     sys.exit(f"Unexpected npm invocation: {args!r}")
 """
@@ -149,7 +148,7 @@ class NpmBootstrapTests(unittest.TestCase):
         result = self.run_bootstrap(PACKAGE, REPOSITORY, case="interrupted-logout")
         self.assertEqual(self.calls()[-1], ["logout"], result.stdout)
         self.assert_clean()
-        self.assertIn("could not sign out. Revoke the login token", result.stdout)
+        self.assertIn("could not sign out. The npm login session expires within two hours", result.stdout)
 
     def test_registry_error_does_not_publish_or_add_publisher(self):
         result = self.run_bootstrap(PACKAGE, REPOSITORY, case="lookup-error")

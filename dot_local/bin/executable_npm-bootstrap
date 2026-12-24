@@ -58,7 +58,7 @@ sign_out() {
   trap '' HUP INT TERM
   rm -rf -- "$folder"
   if [[ $signed_out == false ]]; then
-    printf 'npm-bootstrap: could not sign out. Revoke the login token at https://www.npmjs.com/settings/~/tokens\n' >&2
+    printf 'npm-bootstrap: could not sign out. The npm login session expires within two hours.\n' >&2
   fi
 }
 
