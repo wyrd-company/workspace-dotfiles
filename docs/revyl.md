@@ -1,6 +1,6 @@
 # Revyl
 
-[Revyl](https://revyl.com) starts disposable Macs. Its CLI is installed to `~/.revyl/bin/revyl` by the vendor script in the [tool manifest](tools.md). `REVYL_NO_MODIFY_PATH` keeps the script from editing rc files or linking the binary over the wrapper. The script checks the binary against Revyl's checksums, and changes with each release, so the entry sets no `sha256`. Upgrade with `revyl upgrade`.
+[Revyl](https://revyl.com) starts disposable Macs. Each is a new copy of an image that already has Xcode, Node and many Homebrew packages, so a check there does not show that a program works without them. Its CLI is installed to `~/.revyl/bin/revyl` by the vendor script in the [tool manifest](tools.md). `REVYL_NO_MODIFY_PATH` keeps the script from editing rc files or linking the binary over the wrapper. The script checks the binary against Revyl's checksums, and changes with each release, so the entry sets no `sha256`. Upgrade with `revyl upgrade`.
 
 ## API key
 

@@ -14,7 +14,7 @@ windows-run --push . -- powershell -NoProfile -ExecutionPolicy Bypass -File chec
 
 It exists because `modal shell`, Modal's own command for this, exits 0 when the Windows command fails and cannot copy files to a Windows machine.
 
-The machine is deleted when the command ends, fails or is interrupted. If `windows-run` itself is killed outright, Modal deletes the machine five minutes after `--timeout` would have passed. Nothing is left to clean up, so nothing is recorded in the [ledger](ledger.md).
+The machine is deleted when the command ends, fails or is interrupted. If `windows-run` is killed outright, or whatever reads its output stops reading, Modal deletes the machine five minutes after `--timeout` would have passed. Nothing is left to clean up, so nothing is recorded in the [ledger](ledger.md).
 
 `uv` installs the pinned `modal` package the first time the command runs.
 
@@ -22,7 +22,7 @@ The machine is deleted when the command ends, fails or is interrupted. If `windo
 
 The command reads the Modal token from OpenBao on each call. A `MODAL_TOKEN_ID` or `MODAL_TOKEN_SECRET` already in the environment is used as is.
 
-Set the workspace budget in the Modal dashboard, under **Settings → Usage & Billing**, to the plan's free monthly credit. Modal then stops work at that amount, so no run can cost money.
+Set the workspace budget in the Modal dashboard, under **Settings → Usage & Billing**, to the plan's free monthly credit, and leave the spend limit beside it at its default, which is the budget less the credit, so $0. Modal then stops work that the credit does not cover.
 
 Create a service user in the Modal dashboard under **Settings → Service users**, and give it Contributor on the environment. Store its token on the OpenBao server, in the `wyrwood` namespace (see [vault.md](vault.md)):
 
