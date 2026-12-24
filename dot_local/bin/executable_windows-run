@@ -104,10 +104,12 @@ def run(sandbox, command, timeout):
     for thread in threads:
         thread.start()
     code = process.wait()
+    # Modal reports a command it stopped at its timeout as -1, which a program can also return. Output can still be
+    # arriving, so the time that tells them apart is taken here.
+    timed_out = code == -1 and time.monotonic() - started >= timeout
     for thread in threads:
         thread.join()
-    # Modal reports a command it stopped at its timeout as -1.
-    return None if code == -1 and time.monotonic() - started >= timeout else code
+    return None if timed_out else code
 
 
 def main(argv):

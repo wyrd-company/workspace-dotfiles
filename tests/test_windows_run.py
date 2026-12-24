@@ -36,11 +36,16 @@ def log(*event):
 
 class Process:
     def __init__(self, code, out="", err="", wait=0):
-        self.code, self.wait_for, self.stdout, self.stderr = code, wait, io.StringIO(out), io.StringIO(err)
+        self.code, self.wait_for, self.stdout, self.stderr = code, wait, out, io.StringIO(err)
 
     def wait(self):
         time.sleep(self.wait_for)
         return self.code
+
+
+def late(text):
+    time.sleep(float(os.environ.get("TEST_LATE_OUTPUT", "0")))
+    yield text
 
 
 class Filesystem:
@@ -59,7 +64,8 @@ class Machine:
         log("exec", command, options)
         if command[0] == "tar":
             return Process(int(os.environ.get("TEST_TAR", "0")), err="bad archive")
-        return Process(int(os.environ.get("TEST_CODE", "0")), "out\n", "err\n", float(os.environ.get("TEST_WAIT", "0")))
+        return Process(int(os.environ.get("TEST_CODE", "0")), late("out\n"), "err\n",
+                       float(os.environ.get("TEST_WAIT", "0")))
 
     def terminate(self, wait):
         log("terminate", wait)
@@ -128,6 +134,11 @@ class WindowsRunTests(unittest.TestCase):
         result, _ = self.run_command("--timeout", "1", "--", "app.exe", TEST_CODE="-1", TEST_WAIT="1.1")
         self.assertEqual(result.returncode, 124)
         self.assertIn("did not finish within 1s", result.stderr)
+
+    def test_an_exit_of_minus_one_is_not_a_timeout_when_output_arrives_late(self):
+        result, _ = self.run_command("--timeout", "1", "--", "app.exe", TEST_CODE="-1", TEST_LATE_OUTPUT="1.2")
+        self.assertEqual((result.returncode, result.stdout), (1, "out\n"))
+        self.assertIn("exit code -1\n", result.stderr)
 
     def test_push_sends_what_git_tracks_or_does_not_ignore(self):
         source = self.root / "source"
