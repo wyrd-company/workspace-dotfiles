@@ -15,7 +15,7 @@ usage() {
   cat <<'EOF'
 usage: git operator [show]                   print the operator this thread is registered to
        git operator set <handle>             register the operator the user named
-       git operator set --from <thread-id>   copy the operator of the thread that started this one
+       git operator set --from <thread-id>   copy the operator of a starting thread in the same workspace
        git operator set --replace <handle>   change the operator (the thread changed hands)
        git operator set --token              commit as your agent's bot, with the Kynes token in KYNES_TOKEN
        git operator bot                      print the bot this thread commits as, and what its token says
