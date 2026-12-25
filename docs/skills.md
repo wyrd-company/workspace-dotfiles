@@ -4,11 +4,11 @@ Run `skills sync` after changing a workspace or project overlay. It updates the 
 
 ## Source and published views
 
-The published view at `~/.agents/skills` is a generated, writable copy. Each sync replaces edits there without a warning. Make skill changes in worktrees of `~/.local/share/skills/base` or in workspace/project overlays; never edit the published view, including through Claude's links into it.
+The published view at `~/.agents/skills` is a generated, writable copy. Each sync replaces edits there without a warning. Make shared skill changes from the workspace that owns the skills repository and local changes in workspace or project overlays; never edit the published view (including through Claude's links into it) or use `~/.local/share/skills/base` for feature work.
 
 | Path | Purpose |
 | --- | --- |
-| `~/.local/share/skills/base/` | Writable clone of [wyrd-company/skills](https://github.com/wyrd-company/skills) (the workspace's own fork on a [fork](#the-clone-url)), kept on clean `main`; make skill PRs from worktrees of this clone. |
+| `~/.local/share/skills/base/` | Sync-managed clone of [wyrd-company/skills](https://github.com/wyrd-company/skills) (the workspace's own fork on a [fork](#the-clone-url)), kept on clean `main` for building overlays; make shared skill PRs from the workspace that owns the skills repository. |
 | `~/.local/share/skills/generated/skills` | Builder-managed output symlink and sibling generation directories; used only to prepare the published copy. |
 | `~/.agents/skills/` | Real directory of copied skill files, read by Codex and Pi. No symlinks within the view. |
 | `~/.claude/skills/<name>` | Per-skill links to the absolute `~/.agents/skills/<name>` path, read by Claude Code. |
