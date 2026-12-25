@@ -102,17 +102,16 @@ class KeyringTests(unittest.TestCase):
         self.apply("machines/sample", "people/ada", "people/grace")
         self.assertEqual(self.hosts.read_text(), once)
 
-    def test_a_registered_keyring_is_not_registered_again(self):
+    def test_a_keyring_that_cannot_register_does_not_fail_the_apply_and_is_tried_again(self):
+        """`register` can fail after it wrote its service file, so that file does not show that it worked."""
         service = self.home / ".local/share/dbus-1/services/org.freedesktop.secrets.service"
         service.parent.mkdir(parents=True)
         service.touch()
-        self.apply("machines/sample", "people/ada")
-        self.assertFalse(self.log.exists())
-        self.assertIn("ada", self.accounts()["github.com"]["users"])
-
-    def test_a_keyring_that_cannot_register_does_not_fail_the_apply(self):
         self.apply("machines/sample", "people/ada", KEYRING_EXIT="1")
         self.assertFalse(self.hosts.exists())
+        self.apply("machines/sample", "people/ada")
+        self.assertEqual(self.log.read_text(), "register\nregister\n")
+        self.assertTrue(self.hosts.exists())
 
 
 if __name__ == "__main__":

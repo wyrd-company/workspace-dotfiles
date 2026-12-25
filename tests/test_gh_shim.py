@@ -177,13 +177,23 @@ echo "$*: ${GH_TOKEN:-the active account}"
     def test_as_user_never_falls_back_to_another_person_s_account(self):
         result = self.as_user("api", "user", thread="ada")
         self.assertEqual((result.returncode, result.stdout), (1, ""))
-        self.assertIn("ada signs in with: gh auth login", result.stderr)
+        self.assertIn("ada signs in with `gh auth login`", result.stderr)
 
-    def test_as_user_is_the_active_account_for_gh_auth_and_without_an_operator(self):
-        for args, thread in ((("api", "user"), ""), (("api", "user"), "unregistered"), (("auth", "status"), "ada")):
+    def test_as_user_in_a_thread_never_uses_the_active_account(self):
+        """Not where no operator is registered, and not for `gh auth`."""
+        for args, thread in ((("api", "user"), "unregistered"), (("auth", "logout"), "ada")):
             with self.subTest(args=args, thread=thread):
                 result = self.as_user(*args, thread=thread)
-                self.assertEqual(result.stdout, f"{' '.join(args)}: the active account\n")
+                self.assertEqual((result.returncode, result.stdout), (1, ""))
+        self.assertEqual(self.as_user("auth", "logout", thread="grace").stdout, "auth logout: grace-token\n")
+
+    def test_as_user_outside_a_thread_is_the_active_account(self):
+        for args in (("api", "user"), ("auth", "status")):
+            with self.subTest(args=args):
+                self.assertEqual(self.as_user(*args, thread="").stdout, f"{' '.join(args)}: the active account\n")
+
+    def test_the_version_needs_no_app_token(self):
+        self.assertEqual(self.run_shim("--version", CLAUDECODE="1"), ["--version", "token-unset"])
 
     @unittest.skipUnless(EXTENSION.exists(), "gh-vault-agent-app-token is not installed")
     def test_a_harness_without_an_app_stops_before_any_gh_call(self):

@@ -30,25 +30,29 @@ Each workspace has a private store, and each operator has a shared one. The keyr
 
 **Everyone who works in a workspace with an operator's policy can use that operator's GitHub login there, agents included.**
 
-A policy takes effect at the next `chezmoi apply`. Until the workspace has the `keyring` policy, an apply sets nothing up and says so.
+A policy takes effect at the next `chezmoi apply`. Until the workspace has the `keyring` policy, an apply installs the program and writes its configuration, but does not register it. It says why.
 
 ## What an apply does
 
 - `dot_config/vault-keyring/config.yml.tmpl` lists the workspace's store and every operator's. OpenBao decides which of them the workspace can use.
 - `run_after_vault-keyring.sh.tmpl` registers the keyring with the session bus. It also adds the account of each operator whose store the workspace has to `~/.config/gh/hosts.yml`, because `gh` looks for a login only for the accounts it knows. It adds a name and no login, and keeps what is in the file.
 
-An operator's GitHub user name is `github_login` in `.chezmoidata/operators.yml`, or the handle when that is not set. Spell it as GitHub does, because the keyring compares it exactly: `Iradesa`, not `iradesa`.
+An operator's GitHub user name is `github_login` in `.chezmoidata/operators.yml` (a fork's own list is in `.chezmoidata/zz-fork/`), or the handle when that is not set. Spell it as GitHub does, because the keyring compares it exactly: `Iradesa`, not `iradesa`.
 
 ## Sign in to GitHub
 
-In a terminal in any workspace with your operator policy:
+Sign in once, in a terminal in any workspace that has both policies and an apply since they were granted. **Without a working keyring, `gh` saves the login in `~/.config/gh/hosts.yml` in plain text. It warns and still signs in.**
 
 ```sh
 gh auth login
+gh auth status
 ```
 
-Take the kind of login that `gh` offers by default. One made with `--no-expiring` stays in its workspace.
+`gh auth status` says `(keyring)` after the account when the login is in OpenBao. Every other workspace with your operator policy has it too, after its own apply.
 
-Where two operators share a workspace, `gh auth switch --user <name>` chooses whose account a terminal uses. In a T3 thread, `gh --as-user` uses the account of the operator the thread works for, whichever is active, and stops when that operator is not signed in.
+- Take the kind of login that `gh` offers by default. One made with `--no-expiring`, or by a `gh` older than 2.108.0, stays in its workspace.
+- A login made before the workspace had your operator policy also stays there. Sign in again after the apply.
+
+Where two operators share a workspace, `gh auth switch --user <name>` chooses whose account a terminal uses. In a T3 thread, `gh --as-user` uses the account of the operator the thread works for, whichever is active. It stops when the thread has no operator or the operator is not signed in, and it cannot change who is signed in.
 
 `gh auth logout` signs out in every workspace. See [Share a GitHub login](https://wyrd.foo/docs/vault-keyring/share-a-github-login) for how to check that, and [Keep Docker logins](https://wyrd.foo/docs/vault-keyring/keep-docker-logins) to use the keyring with Docker, which needs a setting of its own.

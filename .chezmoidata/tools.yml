@@ -58,6 +58,7 @@ tools:
     install:
       brew:
         formula: gh
+        minimum_version: 2.108.0
 
   - name: gifsicle
     description: create, edit, and get information about GIF images and animations.

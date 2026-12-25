@@ -22,7 +22,7 @@ if ! granted {{ printf "machines/%s" (include "/etc/workspace/config.yml" | from
   printf 'vault-keyring: not set up, because OpenBao does not give this workspace its store. See docs/keyring.md.\n%s\n' "$answer" >&2
   exit 0
 fi
-[ -e "$HOME/.local/share/dbus-1/services/org.freedesktop.secrets.service" ] || vault-keyring register || exit 0
+vault-keyring register || exit 0
 {{ range .operators -}}
 if granted {{ printf "people/%s" .handle | shellQuote }}; then name_account {{ get . "github_login" | default .handle | shellQuote }}; fi
 {{ end -}}

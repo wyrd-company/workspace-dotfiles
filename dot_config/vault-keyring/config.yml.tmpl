@@ -6,14 +6,14 @@ vault:
     mode: none
 private:
   mount: kv
-  path: keyrings/machines/{{ (include "/etc/workspace/config.yml" | fromYaml).workspace }}
+  path: {{ printf "keyrings/machines/%s" (include "/etc/workspace/config.yml" | fromYaml).workspace | quote }}
 # Every workspace lists every operator. OpenBao decides whose login it can use.
 shared:
 {{- range .operators }}
-  - name: {{ .handle }}
+  - name: {{ .handle | quote }}
     mount: kv
-    path: keyrings/people/{{ .handle }}
+    path: {{ printf "keyrings/people/%s" .handle | quote }}
     match:
       - service: "gh:_refreshable:*"
-        username: {{ get . "github_login" | default .handle }}
+        username: {{ get . "github_login" | default .handle | quote }}
 {{- end }}
