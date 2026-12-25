@@ -156,7 +156,7 @@ if [ "$1 $2" = "auth token" ]; then
   echo grace-token
   exit 0
 fi
-echo "$*: ${GH_TOKEN:-the active account}"
+echo "$*: ${GH_TOKEN:-the active account}${GH_CONFIG_DIR:+ on $DBUS_SESSION_BUS_ADDRESS in $GH_CONFIG_DIR}"
 """)
         git = root / "bin/git"
         git.write_text("""#!/bin/sh
@@ -185,7 +185,11 @@ echo "$*: ${GH_TOKEN:-the active account}"
             with self.subTest(args=args, thread=thread):
                 result = self.as_user(*args, thread=thread)
                 self.assertEqual((result.returncode, result.stdout), (1, ""))
-        self.assertEqual(self.as_user("auth", "logout", thread="grace").stdout, "auth logout: grace-token\n")
+        own, active = (self.as_user("auth", "status", thread=thread).stdout for thread in ("grace", ""))
+        self.assertRegex(own, r"^auth status: grace-token on unix:path=/dev/null in /\S+$")
+        self.assertNotIn(str(self.temp.name), own, "gh auth sees the stored accounts")
+        self.assertFalse(Path(own.split()[-1]).exists(), "the empty config directory is left behind")
+        self.assertEqual(active, "auth status: the active account\n")
 
     def test_as_user_outside_a_thread_is_the_active_account(self):
         for args in (("api", "user"), ("auth", "status")):

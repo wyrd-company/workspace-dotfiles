@@ -133,6 +133,15 @@ class ForkOverlayTests(unittest.TestCase):
                 self.assertIn("people/forkop", rendered)
                 self.assertRegex(rendered, r'(username: "|name_account .?)forkop')
                 self.assertNotIn("boblangley", rendered)
+        bindir = self.root / "bin"
+        bindir.mkdir()
+        (bindir / "bao").write_text("""#!/bin/sh\necho '{"data": {"data": {"default": "fork@example.test"}}}'\n""")
+        (bindir / "bao").chmod(0o755)
+        self.env["PATH"] = f"{bindir}:{self.env['PATH']}"
+        template = (REPO / "run_onchange_after_git-operators.sh.tmpl").read_text()
+        config = self.root / "chezmoi.yaml"
+        config.write_text("vault: {command: bao}\n")
+        self.assertIn('OP_GITHUB_LOGIN="forkop"\n', self.chezmoi("--config", str(config), "execute-template", stdin=template))
 
     def test_an_operators_override_replaces_the_list(self):
         upstream = self.operators()

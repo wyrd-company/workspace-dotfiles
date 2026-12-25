@@ -9,7 +9,8 @@ granted() {
   answer=$(bao kv list -mount=kv "keyrings/$1" 2>&1) || [[ $answer == *"No value found"* ]]
 }
 
-# gh looks for a login only for the accounts it knows. This writes a name and no login.
+# gh looks for a login only for the accounts it knows. This writes a name and no login. gh cannot switch away from an
+# active account that is not signed in, so an operator is named once their shared store holds something.
 name_account() {
   export login=$1
   mkdir -p "$(dirname "$hosts")"
@@ -18,13 +19,13 @@ name_account() {
   yq -i '.["github.com"].users[strenv(login)] = null | .["github.com"].user |= (. // strenv(login)) | .. style=""' "$hosts"
 }
 
-if ! granted {{ printf "machines/%s" (include "/etc/workspace/config.yml" | fromYaml).workspace | shellQuote }}; then
+if ! granted {{ printf "machines/%v" (include "/etc/workspace/config.yml" | fromYaml).workspace | shellQuote }}; then
   printf 'vault-keyring: not set up, because OpenBao does not give this workspace its store. See docs/keyring.md.\n%s\n' "$answer" >&2
   exit 0
 fi
 vault-keyring register || exit 0
 {{ range .operators -}}
-if granted {{ printf "people/%s" .handle | shellQuote }}; then name_account {{ get . "github_login" | default .handle | shellQuote }}; fi
+if bao kv list -mount=kv {{ printf "keyrings/people/%s" .handle | shellQuote }} >/dev/null 2>&1; then name_account {{ get . "github_login" | default .handle | shellQuote }}; fi
 {{ end -}}
 {{ end -}}
 exit 0

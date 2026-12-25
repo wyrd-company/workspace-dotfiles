@@ -6,7 +6,7 @@ vault:
     mode: none
 private:
   mount: kv
-  path: {{ printf "keyrings/machines/%s" (include "/etc/workspace/config.yml" | fromYaml).workspace | quote }}
+  path: {{ printf "keyrings/machines/%v" (include "/etc/workspace/config.yml" | fromYaml).workspace | quote }}
 # Every workspace lists every operator. OpenBao decides whose login it can use.
 shared:
 {{- range .operators }}

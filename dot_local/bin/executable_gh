@@ -25,7 +25,8 @@ done
 # Clear inherited tokens so even an App token from the caller cannot override it.
 # Consume only a leading flag, leaving command arguments and their values alone.
 # Operators share the workspace, so a T3 thread uses the account of the operator it works for and never the active one.
-# With GH_TOKEN set, gh itself refuses the `gh auth` commands that change a stored login.
+# `gh auth` reads the other stored accounts even then, so it gets an empty config directory and no keyring. gh itself
+# refuses to change a stored login while GH_TOKEN is set.
 if [ "${1:-}" = --as-user ]; then
   shift
   unset GH_TOKEN GITHUB_TOKEN GH_ENTERPRISE_TOKEN GITHUB_ENTERPRISE_TOKEN
@@ -39,6 +40,14 @@ if [ "${1:-}" = --as-user ]; then
       exit 1
     }
     export GH_TOKEN
+    if [ "${1:-}" = auth ]; then
+      GH_CONFIG_DIR="$(mktemp -d)"
+      export GH_CONFIG_DIR
+      trap 'rm -rf "$GH_CONFIG_DIR"' EXIT
+      rc=0
+      DBUS_SESSION_BUS_ADDRESS=unix:path=/dev/null "$real_gh" "$@" || rc=$?
+      exit "$rc"
+    fi
   fi
   exec "$real_gh" "$@"
 fi
