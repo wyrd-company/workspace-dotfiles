@@ -146,6 +146,44 @@ class GhShimTests(unittest.TestCase):
         lines = self.run_shim("auth", "status", "-h", "acme.ghe.com", ANTIGRAVITY_AGENT="1")
         self.assertEqual(lines[0], "vault-agent-app-token --hostname acme.ghe.com")
 
+    def as_user(self, *args, thread):
+        """Run `gh --as-user` where Grace is signed in, Ada is not, and the active account is someone else's."""
+        root = Path(self.temp.name)
+        (root / "bin/gh").write_text("""#!/bin/sh
+if [ "$1 $2" = "auth token" ]; then
+  [ "$6" = GraceH ] || { echo "no oauth token found for $6" >&2; exit 1; }
+  echo "! This token will expire on 2030-01-01" >&2
+  echo grace-token
+  exit 0
+fi
+echo "$*: ${GH_TOKEN:-the active account}"
+""")
+        git = root / "bin/git"
+        git.write_text("""#!/bin/sh
+[ "$*" = "operator show" ] && [ "$T3CODE_THREAD_ID" != unregistered ] && echo "$T3CODE_THREAD_ID"
+""")
+        git.chmod(0o755)
+        operators = root / ".config/git/operators"
+        operators.mkdir(parents=True, exist_ok=True)
+        (operators / "ada").write_text('OP_GITHUB_LOGIN="ada"\n')
+        (operators / "grace").write_text('OP_GITHUB_LOGIN="GraceH"\n')
+        env = dict(self.env, HOME=str(root), T3CODE_THREAD_ID=thread, CLAUDECODE="1", GH_TOKEN="app-token")
+        return subprocess.run(["bash", str(SHIM), "--as-user", *args], env=env, capture_output=True, text=True)
+
+    def test_as_user_in_a_thread_is_the_operator_the_thread_works_for(self):
+        result = self.as_user("api", "user", thread="grace")
+        self.assertEqual((result.returncode, result.stdout, result.stderr), (0, "api user: grace-token\n", ""))
+
+    def test_as_user_never_falls_back_to_another_person_s_account(self):
+        result = self.as_user("api", "user", thread="ada")
+        self.assertEqual((result.returncode, result.stdout), (1, ""))
+        self.assertIn("ada signs in with: gh auth login", result.stderr)
+
+    def test_as_user_is_the_active_account_for_gh_auth_and_without_an_operator(self):
+        for args, thread in ((("api", "user"), ""), (("api", "user"), "unregistered"), (("auth", "status"), "ada")):
+            with self.subTest(args=args, thread=thread):
+                result = self.as_user(*args, thread=thread)
+                self.assertEqual(result.stdout, f"{' '.join(args)}: the active account\n")
 
     @unittest.skipUnless(EXTENSION.exists(), "gh-vault-agent-app-token is not installed")
     def test_a_harness_without_an_app_stops_before_any_gh_call(self):

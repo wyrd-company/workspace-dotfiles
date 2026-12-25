@@ -24,9 +24,20 @@ done
 # Explicit per-command opt-out: use gh's stored account for the target host.
 # Clear inherited tokens so even an App token from the caller cannot override it.
 # Consume only a leading flag, leaving command arguments and their values alone.
+# Operators share the workspace, so a T3 thread uses the account of the operator it works for, not the active one.
 if [ "${1:-}" = --as-user ]; then
   shift
   unset GH_TOKEN GITHUB_TOKEN GH_ENTERPRISE_TOKEN GITHUB_ENTERPRISE_TOKEN
+  if [ "${1:-}" != auth ] && [ -n "${T3CODE_THREAD_ID:-}" ] && handle=$(git operator show 2>/dev/null); then
+    # shellcheck source=/dev/null
+    . "$HOME/.config/git/operators/$handle"
+    # gh renews an expired login here. The notice that a login expires would come with every call.
+    GH_TOKEN=$("$real_gh" auth token --hostname github.com --user "$OP_GITHUB_LOGIN" 2> >(grep -v 'This token will expire' >&2)) || {
+      echo "gh-shim: $handle signs in with: gh auth login" >&2
+      exit 1
+    }
+    export GH_TOKEN
+  fi
   exec "$real_gh" "$@"
 fi
 
