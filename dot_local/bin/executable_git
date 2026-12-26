@@ -347,7 +347,7 @@ ask_message() {
   if [ -n "${T3CODE_THREAD_ID:-}" ]; then
     echo "git: no operator is registered for this thread ($T3CODE_THREAD_ID)." >&2
     echo "     Ask the user which operator they are, then run: git operator set <handle>" >&2
-    echo "     A thread started by another agent copies that thread's operator: git operator set --from <thread-id>" >&2
+    echo "     A thread started by another agent in the same workspace copies that thread's operator: git operator set --from <thread-id>" >&2
   else
     echo "git: '$sub' requires an operator. Run: git <handle> $sub ..." >&2
   fi
