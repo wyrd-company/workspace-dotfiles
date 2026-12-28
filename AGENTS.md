@@ -18,6 +18,8 @@ vault-keyring is the workspace's keyring: `gh` and other programs keep their log
 
 Postplan reads its API key from `~/.postplan/credentials.json`. On every apply, `run_after_postplan-credentials.sh` reads that key from OpenBao at `kv/workspace/postplan`, field `api_key`, and writes the file. See `docs/postplan.md`.
 
+`conversations` searches what people, agents and models said to each other in all workspaces, and opens a conversation. It comes from a private repository at a pinned commit. See `docs/conversations.md`.
+
 `ledger` records the resources a thread or task acquires and how to clean them up, in Skate databases; the boat wrapper records sandboxes itself. See `docs/ledger.md`.
 
 chezmoi keeps one block in `~/.bashrc` and `~/.zshrc` that sources `~/.config/shell/rc.d/*.sh`; shell integration for a tool goes there. The rest of those files is left alone. See `docs/shell.md`.

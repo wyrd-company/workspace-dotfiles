@@ -4,7 +4,7 @@ Add, update or remove workspace tools in [`.chezmoidata/tools.yml`](../.chezmoid
 
 Run `workspace-tools` to list the declared tools and their descriptions in alphabetical order. Chezmoi generates the command in `~/.local/bin` from the same manifest.
 
-See [Weekly session quotas](session-quota.md) for `session-quota` and its local T3 Code pairing.
+See [Weekly session quotas](session-quota.md) for `session-quota` and its local T3 Code pairing, and [Conversations](conversations.md) for `conversations` and what a workspace needs to use it.
 
 ## Add a tool
 
@@ -26,11 +26,33 @@ tools:
 | `brew` | `formula` | `~/.Brewfile`, consumed by `brew bundle`. Add any required tap to `brew_taps`. Optional `minimum_version` makes the post-apply upgrade script check the tool's command. |
 | `npm` | `package` | `~/.npm-packages` and the options passed to `npm install -g`. See [npm packages](npm-packages.md) for executable links and `allow_scripts`. |
 | `pip` | `requirement` | `~/.config/python/global-requirements.txt`, consumed by `uv tool install`. |
+| `uv_project` | `repository`, `commit`, `project` | A Python project in a GitHub repository, installed by `run_after_uv-projects.sh.tmpl` at that commit. See [Python projects in a repository](#python-projects-in-a-repository). |
 | `script` | `url`, `bin` | Installer calls in `run_after_install-scripts.sh.tmpl`. See [Install scripts](install-scripts.md) for download and rerun behavior. |
 | `gh_extension` | `repository` | Extension repositories in `run_after_gh-extensions.sh.tmpl`, in `owner/repo` form. |
 | `skills` | `owner`, `repository` | Default GitHub source used by `skills sync`. The workspace organisation takes precedence over the default owner. See [Skills](skills.md). |
 
 Chezmoi preserves manifest order within each installer. For a wrapper or standalone script shipped here, list its home-relative destination under the tool's `files` and add its source under `dot_local/bin/`. The same mechanism declares the Claude launcher at `.claude/cc`. Package managers own package dependencies. If you maintain a fork, use the [fork overlay](fork-overlay.md) to replace the ordered tool or tap list.
+
+## Python projects in a repository
+
+`uv_project` installs a command of ours from its own repository, which can be private. The project needs a `uv.lock` and a script with the name of the tool.
+
+```yaml
+tools:
+  - name: example
+    description: Say what the command does
+    install:
+      uv_project:
+        repository: owner/repository
+        commit: 0123456789abcdef0123456789abcdef01234567
+        project: path/to/project
+```
+
+On every apply the script checks that the tool of that commit starts. Otherwise it fetches the commit over HTTPS, installs the project and its locked dependencies into `~/.local/share/uv-projects/<name>/<commit>`, links the command into `~/.local/bin`, and removes the earlier version. Git signs in through the `gh` shim, so an apply by an agent or by workspace-ansible uses a GitHub App, and one by a person uses their own `gh` login.
+
+A tool that cannot be installed is reported on standard error. It keeps the version it has, and the rest of the apply goes on. `workspace-tools` lists such a tool only where it is installed.
+
+To update the tool, change `commit`. Use a commit on the repository's default branch, so that it stays available.
 
 ## Add an installation mechanism
 

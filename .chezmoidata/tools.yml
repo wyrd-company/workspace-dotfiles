@@ -273,6 +273,14 @@ tools:
       npm:
         package: "@wyrd-company/t3code-lib@0.11.0"
 
+  - name: conversations
+    description: search what people, agents and models said to each other in all workspaces, and open a conversation
+    install:
+      uv_project:
+        repository: wyrd-company/kaizen
+        commit: bef4e10d4149cc3a58f849983d6603b00ac76ddd
+        project: conversations/search
+
   - name: boat
     description: gives you sandboxes. A sandbox is a full Linux virtual machine with its own disk. You stop it to stop paying. You can resume it with the same disk for at least 14 days.
     files:

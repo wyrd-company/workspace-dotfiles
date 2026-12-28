@@ -86,7 +86,7 @@ class ToolsTests(unittest.TestCase):
         self.assert_unique(tap["name"] for tap in manifest["brew_taps"])
         self.assert_unique(path for tool in manifest["tools"] for path in tool.get("files", []))
         for mechanism, field in (("brew", "formula"), ("npm", "package"), ("pip", "requirement"),
-                                 ("script", "bin"), ("gh_extension", "repository")):
+                                 ("script", "bin"), ("gh_extension", "repository"), ("uv_project", "project")):
             with self.subTest(mechanism=mechanism):
                 self.assert_unique(settings[field] for _, settings in self.installs(manifest, mechanism))
 
@@ -198,9 +198,18 @@ class ToolsTests(unittest.TestCase):
     def test_workspace_tools_command_lists_the_manifest(self):
         command = self.home / ".local/bin/workspace-tools"
         self.chezmoi("apply", "--parent-dirs", str(command))
-        result = subprocess.run([str(command)], text=True, capture_output=True, timeout=10, check=True, env=self.env)
+
+        def listed():
+            result = subprocess.run([str(command)], text=True, capture_output=True, timeout=10, check=True, env=self.env)
+            return result.stdout.splitlines()
+
         tools = sorted(self.manifest()["tools"], key=lambda tool: tool["name"])
-        self.assertEqual(result.stdout.splitlines(), [f"{tool['name']}\t{tool['description']}" for tool in tools])
+        projects = [tool["name"] for tool in tools if "uv_project" in tool.get("install", {})]
+        self.assertEqual(listed(), [f"{tool['name']}\t{tool['description']}" for tool in tools if tool["name"] not in projects])
+        for name in projects:
+            (command.parent / name).write_text("#!/bin/sh\n")
+            (command.parent / name).chmod(0o755)
+        self.assertEqual(listed(), [f"{tool['name']}\t{tool['description']}" for tool in tools])
         core = (REPO / ".includes/CORE-INSTRUCTIONS.md").read_text()
         self.assertIn("Run `workspace-tools`", core)
 

@@ -1,10 +1,21 @@
 #!/bin/sh
+{
 cat <<'WORKSPACE_TOOLS'
 {{- $descriptions := dict }}
+{{- $projects := dict }}
 {{- range .tools }}
-{{-   $_ := set $descriptions .name .description }}
+{{-   if hasKey (get . "install" | default dict) "uv_project" }}
+{{-     $_ := set $projects .name .description }}
+{{-   else }}
+{{-     $_ := set $descriptions .name .description }}
+{{-   end }}
 {{- end }}
 {{- range $name, $description := $descriptions }}
 {{ $name }}{{ "\t" }}{{ $description }}
 {{- end }}
 WORKSPACE_TOOLS
+{{- range $name, $description := $projects }}
+# Its repository may be out of reach of this workspace, so it is listed only when it is installed.
+[ ! -x "$HOME/.local/bin/{{ $name }}" ] || printf '%s\t%s\n' {{ $name | shellQuote }} {{ $description | shellQuote }}
+{{- end }}
+} | LC_ALL=C sort
