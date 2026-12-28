@@ -31,25 +31,25 @@ class RestoreHelperTests(unittest.TestCase):
         calls = self.root / "calls"
         return calls.read_text() if calls.exists() else "", result.stderr
 
-    def install(self):
-        marker = self.root / ".local/state/kiroshi-git-identity/helper/installed"
-        marker.parent.mkdir(parents=True)
-        marker.write_text("1\n")
+    def run_plugin(self):
+        (self.root / ".local/state/kiroshi-git-identity/helper").mkdir(parents=True)
 
-    def test_a_workspace_that_never_installed_the_helper_is_left_alone(self):
+    def test_a_workspace_without_the_plugin_is_left_alone(self):
+        # `git operator set --token` makes this folder, and the plugin does not have to run for that
+        (self.root / ".local/state/kiroshi-git-identity/threads").mkdir(parents=True)
         self.assertEqual(self.apply(), ("", ""))
 
-    def test_an_installed_helper_is_put_back_in_front(self):
-        self.install()
+    def test_the_helper_is_put_in_front_where_the_plugin_runs(self):
+        self.run_plugin()
         calls, errors = self.apply()
         self.assertRegex(calls, r"^install /\S+\n$")  # with a shell, which the playbook does not name
         self.assertEqual(errors, "")
 
-    def test_a_helper_that_cannot_be_put_back_is_reported(self):
-        self.install()
+    def test_a_helper_that_cannot_be_put_in_front_is_reported(self):
+        self.run_plugin()
         self.assertIn("not in front of git", self.apply(FAIL="1")[1])
         self.command.unlink()
-        self.assertIn("not in the npm prefix", self.apply()[1])
+        self.assertIn("not in front of git", self.apply()[1])
 
 
 if __name__ == "__main__":
