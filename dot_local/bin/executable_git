@@ -127,7 +127,24 @@ run_as_bot() {
     "${invocation_args[@]}"
 }
 
-# Behind the helper of Kiroshi's Git Identity, in a thread. The helper has stopped a commit or push of a thread without
+# Kiroshi's Git Identity decides who a thread is where Kiroshi runs that plugin: its Agent keeps the plugin's package
+# here for as long as it does, with the helper of the version that Kiroshi runs. The helper calls this file back.
+if [ -n "${T3CODE_THREAD_ID:-}" ] && [ -z "${KIROSHI_GIT_SHIM_DEPTH:-}" ]; then
+  for helper in "${WYRD_KIROSHI_STATE:-/var/lib/kiroshi}"/agent-packages/wyrd.git-identity/*/shim; do
+    # `<version>.sync-<id>` is a package that the Agent is still unpacking
+    [ -r "$helper/git" ] && [[ "$helper" != *.sync-*/shim ]] || continue
+    # The Agent unpacks files without their mode, and the helper has Git start it by name
+    [ -x "$helper/git" ] || chmod u+x "$helper"/* || exit 1
+    identity_state=${KIROSHI_GIT_IDENTITY_STATE_DIR:-${XDG_STATE_HOME:-$HOME/.local/state}/kiroshi-git-identity}/helper
+    if [ ! -e "$identity_state/running" ]; then
+      # What the helper's own installer and T3 Code leave, so that the plugin's page asks nobody to install it
+      (umask 077 && mkdir -p "$identity_state" && date +%s >"$identity_state/installed" && : >"$identity_state/running")
+    fi
+    KIROSHI_REAL_GIT="$self_dir/git" PATH="$PATH:$helper" exec "$helper/git" "$@"
+  done
+fi
+
+# Behind that helper. It has stopped a commit or push of a thread without
 # an identity, and names the identity of any other with `-c user.name`, so there is nothing left to decide for a
 # person. It knows no bots: `git operator set --token` gave the thread a record with the bot's name, and the token
 # behind that name is checked here. A record copied from a bot's thread comes without a token.

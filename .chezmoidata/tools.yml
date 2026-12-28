@@ -108,12 +108,6 @@ tools:
       brew:
         formula: antopolskiy/tap/kanban-md
 
-  - name: kiroshi-git-identity
-    description: runs in front of git where Kiroshi's Git Identity plugin decides who a thread commits as
-    install:
-      npm:
-        package: "@wyrd-company/kiroshi-plugin-git-identity"
-
   - name: kynes
     description: verify the token an operator signed for an agent, and delegate part of its authority to another thread or workflow
     install:
