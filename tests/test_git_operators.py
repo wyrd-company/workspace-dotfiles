@@ -746,6 +746,11 @@ class GitOperatorTests(unittest.TestCase):
         commit = ("commit", "--allow-empty", "-qm", "who")
         self.behind_helper(*commit, check=True)
         self.assertIn("Kiroshi Person", self.last_commit())
+        old = shutil.copytree(self.package, self.package.with_name("0.2.0"))  # left over from before an update
+        (old / "shim/git").write_text("#!/bin/sh\nexit 9\n")
+        os.utime(old / "shim", (1, 1))
+        self.behind_helper(*commit, check=True)
+        shutil.rmtree(old)
         unpacking = self.package.rename(self.package.with_name("0.4.0.sync-1"))
         self.run_git(*commit, thread=True, check=True)
         self.assertIn("Selected Person", self.last_commit())

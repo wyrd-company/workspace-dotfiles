@@ -130,9 +130,14 @@ run_as_bot() {
 # Kiroshi's Git Identity decides who a thread is where Kiroshi runs that plugin: its Agent keeps the plugin's package
 # here for as long as it does, with the helper of the version that Kiroshi runs. The helper calls this file back.
 if [ -n "${T3CODE_THREAD_ID:-}" ] && [ -z "${KIROSHI_GIT_SHIM_DEPTH:-}" ]; then
-  for helper in "${WYRD_KIROSHI_STATE:-/var/lib/kiroshi}"/agent-packages/wyrd.git-identity/*/shim; do
+  helper=""
+  for d in "${WYRD_KIROSHI_STATE:-/var/lib/kiroshi}"/agent-packages/wyrd.git-identity/*/shim; do
     # `<version>.sync-<id>` is a package that the Agent is still unpacking
-    [ -r "$helper/git" ] && [[ "$helper" != *.sync-*/shim ]] || continue
+    [ -r "$d/git" ] && [[ "$d" != *.sync-*/shim ]] || continue
+    # An Agent that was away while the plugin was updated leaves the old version beside the new one
+    if [ -z "$helper" ] || [ "$d" -nt "$helper" ]; then helper=$d; fi
+  done
+  if [ -n "$helper" ]; then
     # The Agent unpacks files without their mode, and the helper has Git start it by name
     [ -x "$helper/git" ] || chmod u+x "$helper"/* || exit 1
     identity_state=${KIROSHI_GIT_IDENTITY_STATE_DIR:-${XDG_STATE_HOME:-$HOME/.local/state}/kiroshi-git-identity}/helper
@@ -141,7 +146,7 @@ if [ -n "${T3CODE_THREAD_ID:-}" ] && [ -z "${KIROSHI_GIT_SHIM_DEPTH:-}" ]; then
       (umask 077 && mkdir -p "$identity_state" && date +%s >"$identity_state/installed" && : >"$identity_state/running")
     fi
     KIROSHI_REAL_GIT="$self_dir/git" PATH="$PATH:$helper" exec "$helper/git" "$@"
-  done
+  fi
 fi
 
 # Behind that helper. It has stopped a commit or push of a thread without
