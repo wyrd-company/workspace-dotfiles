@@ -19,7 +19,8 @@ usage() {
   cat <<'EOF'
 usage: git operator [show]                   print the operator this thread is registered to
        git operator set <handle>             register the operator the user named
-       git operator set --from <thread-id>   copy the operator of the thread that started this one
+       git operator set --from <thread-id>   copy the operator of the thread that started this one, or get a copy
+                                             of its Kynes token when it commits as a bot and may pass that on
        git operator set --replace <handle>   change the operator (the thread changed hands)
        git operator set --token              commit as your agent's bot, with the Kynes token in KYNES_TOKEN
        git operator bot                      print the bot this thread commits as, and what its token says
@@ -78,13 +79,13 @@ keep() { # write stdin to this thread's file in a directory, readable by this ac
   mv -f "$tmp" "$(thread_file "$1" "$T3CODE_THREAD_ID")"
 }
 
-is_bot() { # whether this thread commits as the bot of its Kynes token
-  local bot login
-  bot=$(thread_file "$bots_dir" "$T3CODE_THREAD_ID")
+is_bot() { # is_bot [thread id]: whether a thread, or this one, commits as the bot of its Kynes token
+  local bot login thread=${1:-$T3CODE_THREAD_ID}
+  bot=$(thread_file "$bots_dir" "$thread")
   [ -r "$bot" ] || return 1
-  if [ -z "$behind_helper" ]; then [ -z "$(lookup "$T3CODE_THREAD_ID")" ]; return; fi
+  if [ -z "$behind_helper" ]; then [ -z "$(lookup "$thread")" ]; return; fi
   read -r login <"$bot"
-  case "$(identity "$T3CODE_THREAD_ID")" in "$login <"*) ;; *) return 1 ;; esac
+  case "$(identity "$thread")" in "$login <"*) ;; *) return 1 ;; esac
 }
 
 log() { # log <who the thread commits as> <how it was set>
@@ -158,6 +159,19 @@ set_token() { # keep the Kynes token in KYNES_TOKEN, with the name and email of 
   echo "This thread now commits as $login in $owner repositories, within the directives above."
 }
 
+take_token_from() { # put a copy of a thread's token for this thread in KYNES_TOKEN, with the commit-as-bot grant alone
+  local token grant
+  token=$(sed -n 3p "$(thread_file "$bots_dir" "$1")")
+  grant=$(KYNES_TOKEN=$token kynes verify --no-offline --as "t3-thread:$1" --json |
+    jq -r '[.grants[] | select(.name == "commit-as-bot").value][0] // empty') || true
+  KYNES_TOKEN=$(KYNES_TOKEN=$token kynes attenuate --no-offline --as "t3-thread:$1" --to "t3-thread:$T3CODE_THREAD_ID" \
+    --keep "commit-as-bot=$grant") || {
+    echo "git operator: the Kynes token of thread $1 could not be passed on to this one." >&2
+    exit 1
+  }
+  export KYNES_TOKEN
+}
+
 cmd=${1:-show}
 [ $# -gt 0 ] && shift
 
@@ -213,10 +227,15 @@ case "$cmd" in
       esac
       shift
     done
+    if [ -n "$source_thread" ] && [ -z "$handle" ] && is_bot "$source_thread"; then
+      take_token_from "$source_thread"
+      set_token
+      exit 0
+    fi
     if [ -n "$behind_helper" ]; then
       if [ -n "$source_thread" ] && [ -z "$handle" ]; then
         case "$(identity "$source_thread")" in *"[bot] <"*)
-          echo "git operator: thread $source_thread commits as a bot by a Kynes token, which is not copied." >&2
+          echo "git operator: thread $source_thread has the name of a bot and no Kynes token to pass on." >&2
           exit 1 ;;
         esac
         exec kiroshi-git-identity copy --from "$source_thread"  # beside the helper, which is on PATH

@@ -84,6 +84,9 @@ class GitOperatorTests(unittest.TestCase):
             '    echo "error: the token is not valid: $reason" >&2; exit 1 ;;\n'
             'esac\n'
             'case "$KYNES_TOKEN $*" in\n'
+            '  "good attenuate --no-offline --as t3-thread:test-thread --to t3-thread:child-thread --keep commit-as-bot=wyrd-company")\n'
+            '    [ -z "${SEALED:-}" ] || { echo "error: refused: grant-not-delegable" >&2; exit 1; }; echo good ;;\n'
+            '  "good verify --no-offline --as t3-thread:test-thread --json") echo \'{"grants":[{"name":"commit-as-bot","value":"wyrd-company"}]}\' ;;\n'
             '  "good verify --no-offline --json") echo \'{"operator":"\'${SIGNER-person}\'","grants":[{"name":"merge","value":"a"},{"name":"commit-as-bot","value":"wyrd-company"}]}\' ;;\n'
             '  "other verify --no-offline --json") echo \'{"operator":"person","grants":[{"name":"merge","value":"a"}]}\' ;;\n'
             '  *" verify --no-offline") echo "Directive: open a pull request" ;;\n'
@@ -101,7 +104,7 @@ class GitOperatorTests(unittest.TestCase):
         (home_bin / "git").symlink_to(self.bin / "git")
         apps = self.home / ".config/gh-vault-agent-app-token/config.yml"
         apps.parent.mkdir(parents=True)
-        apps.write_text("# Apps\nharnesses:\n  claude: agent[bot]   # CLAUDECODE\n\napps:\n  agent[bot]:\n    app_id: 1\n  automation[bot]:\n    app_id: 2\n")
+        apps.write_text("# Apps\nharnesses:\n  claude: agent[bot]   # CLAUDECODE\n  codex: other-agent[bot]\n\napps:\n  agent[bot]:\n    app_id: 1\n  automation[bot]:\n    app_id: 2\n")
         operators = self.home / ".config/git/operators"
         operators.mkdir(parents=True)
         (operators / "person").write_text(
@@ -662,8 +665,6 @@ class GitOperatorTests(unittest.TestCase):
         result = self.run_git("operator", "show", thread=True)
         self.assertEqual((result.returncode, result.stdout), (1, ""))
         self.assertIn("git operator bot", result.stderr)
-        copied = self.run_git("operator", "set", "--from", "test-thread", settings={"T3CODE_THREAD_ID": "other-thread"})
-        self.assertIn("no registered operator to copy", copied.stderr)
         revoked = self.run_git("operator", "bot", thread=True, settings={"REVOKED": "yes"})
         self.assertEqual((revoked.returncode, revoked.stdout), (1, ""))
         self.run_git("operator", "set", "person", thread=True, check=True)
@@ -722,7 +723,7 @@ class GitOperatorTests(unittest.TestCase):
         env = {**self.env, "PATH": os.pathsep.join([str(helper)] * front + path), **(settings or {})}
         del env["WYRD_REAL_GIT"]
         if thread:
-            env["T3CODE_THREAD_ID"] = thread
+            env.setdefault("T3CODE_THREAD_ID", thread)
         return subprocess.run([str((helper if front else self.bin) / "git"), *args], cwd=self.repo, env=env, text=True,
                               capture_output=True, check=check, timeout=10)
 
@@ -846,15 +847,30 @@ class GitOperatorTests(unittest.TestCase):
     def test_behind_git_identity_a_bots_record_is_worth_nothing_without_its_token(self):
         self.run_git("remote", "set-url", "origin", "git@github.com:wyrd-company/example.git", check=True)
         self.behind_helper("operator", "set", "--token", settings={"KYNES_TOKEN": "good"}, check=True)
-        copied = self.behind_helper("operator", "set", "--from", "test-thread", thread="child-thread")
-        self.assertEqual(copied.returncode, 1)
-        self.assertIn("not copied", copied.stderr)
         records = self.home / ".local/state/kiroshi-git-identity/threads"
         shutil.copy(records / "test-thread.json", records / "child-thread.json")  # with the plugin's own command
         for command in (("commit", "--allow-empty", "-m", "blocked"), ("push", str(self.remote), "HEAD")):
             result = self.behind_helper(*command, thread="child-thread")
             self.assertEqual(result.returncode, 1)
             self.assertIn("holds no Kynes token", result.stderr)
+        passed_on = self.behind_helper("operator", "set", "--from", "child-thread", thread="grandchild-thread")
+        self.assertIn("no Kynes token to pass on", passed_on.stderr)
+
+    def test_a_thread_gets_its_own_copy_of_the_token_of_the_bot_that_started_it(self):
+        self.set_token()
+        for run in (self.run_git, self.behind_helper):
+            with self.subTest(run=run.__name__):
+                # The child is another agent's, so its bot is another one
+                child = {"T3CODE_THREAD_ID": "child-thread", "GH_VIEWER": "other-agent[bot]"}
+                refused = run("operator", "set", "--from", "test-thread", settings={**child, "SEALED": "yes"})
+                self.assertEqual(refused.returncode, 1)
+                self.assertIn("could not be passed on", refused.stderr)
+                run("operator", "set", "--from", "test-thread", settings=child, check=True)
+                run("commit", "--allow-empty", "-qm", "by the child", settings=child, check=True)
+                self.assertEqual(self.last_commit().count("other-agent[bot] <"), 2)
+                shutil.rmtree(self.home / ".local/state/kiroshi-git-identity", ignore_errors=True)
+                (self.home / ".local/state/git-operators/bots/child-thread").unlink()
+                self.behind_helper("operator", "set", "--token", settings={"KYNES_TOKEN": "good"}, check=True)
 
     def test_behind_git_identity_git_operator_leaves_people_to_it(self):
         self.assertEqual(self.behind_helper("operator", "show").returncode, 1)
