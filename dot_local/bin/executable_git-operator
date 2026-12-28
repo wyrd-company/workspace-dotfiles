@@ -10,6 +10,9 @@ state_dir="${XDG_STATE_HOME:-$HOME/.local/state}/git-operators"
 registry_dir="$state_dir/threads"
 bots_dir="$state_dir/bots"
 log_file="$state_dir/log"
+# Kiroshi's Git Identity, whose helper in front of git decides who a thread is where it is installed
+identity_dir="${KIROSHI_GIT_IDENTITY_STATE_DIR:-${XDG_STATE_HOME:-$HOME/.local/state}/kiroshi-git-identity}/threads"
+behind_helper=${KIROSHI_GIT_SHIM_DEPTH:-}
 
 usage() {
   cat <<'EOF'
@@ -27,6 +30,9 @@ with --from from a registered thread; never a handle taken from another agent's 
 --token takes a token given to this thread that holds the grant commit-as-bot=<GitHub owner>. Git checks it
 on every commit and push, which are then the bot's, in that owner's repositories only. Follow the token's
 directives (`kynes skill`). An operator registered on the thread takes the bot's place.
+
+Where Kiroshi's Git Identity is installed, it decides who the thread is: `show` prints that person, `set --from` copies
+them, and `set <handle>` is refused, as the person chooses "Use my identity" in the thread details card in T3 Code.
 EOF
 }
 
@@ -42,6 +48,16 @@ lookup() { # print the handle registered for a thread id, or nothing
   local f
   f=$(thread_file "$registry_dir" "$1")
   [ -r "$f" ] && head -n1 "$f" || true
+}
+
+identity_file() { # the file of a thread's Git Identity record
+  local f
+  f=$(thread_file "$identity_dir" "$1")
+  printf '%s/%s' "$identity_dir" "$(basename -- "$f" | sed 's/:/%3A/g').json"
+}
+
+identity() { # print who Git Identity says a thread is, or nothing
+  jq -r '"\(.name) <\(.defaultEmail)>"' "$(identity_file "$1")" 2>/dev/null || true
 }
 
 require_thread() {
@@ -60,6 +76,15 @@ keep() { # write stdin to this thread's file in a directory, readable by this ac
   mv -f "$tmp" "$(thread_file "$1" "$T3CODE_THREAD_ID")"
 }
 
+is_bot() { # whether this thread commits as the bot of its Kynes token
+  local bot login
+  bot=$(thread_file "$bots_dir" "$T3CODE_THREAD_ID")
+  [ -r "$bot" ] || return 1
+  if [ -z "$behind_helper" ]; then [ -z "$(lookup "$T3CODE_THREAD_ID")" ]; return; fi
+  read -r login <"$bot"
+  case "$(identity "$T3CODE_THREAD_ID")" in "$login <"*) ;; *) return 1 ;; esac
+}
+
 log() { # log <who the thread commits as> <how it was set>
   printf '%s\tthread=%s\toperator=%s\t%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$T3CODE_THREAD_ID" "$1" "$2" >>"$log_file"
 }
@@ -68,7 +93,7 @@ set_token() { # keep the Kynes token in KYNES_TOKEN, with the name and email of 
   local current owner bot login id
   [ -n "${KYNES_TOKEN:-}" ] || { echo "git operator: put the token in KYNES_TOKEN" >&2; exit 2; }
   current=$(lookup "$T3CODE_THREAD_ID")
-  if [ -n "$current" ]; then
+  if [ -n "$current" ] && [ -z "$behind_helper" ]; then
     echo "This thread already commits as $current, so it needs no token."
     return
   fi
@@ -98,6 +123,15 @@ set_token() { # keep the Kynes token in KYNES_TOKEN, with the name and email of 
     *) echo "git operator: gh acts as '$login', which is not a bot, so the token was not kept." >&2; exit 1 ;;
   esac
   printf '%s\n' "$login" "$id+$login@users.noreply.github.com" "$KYNES_TOKEN" | keep "$bots_dir"
+  # Git Identity's helper stops a thread without a record, so the bot gets one, in the format of that plugin
+  (
+    umask 077
+    mkdir -p "$identity_dir"
+    tmp=$(mktemp "$identity_dir/.tmp.XXXXXX")
+    printf '{\n  "version": 2,\n  "name": "%s",\n  "defaultEmail": "%s",\n  "boundAt": "%s"\n}\n' \
+      "$login" "$id+$login@users.noreply.github.com" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" >"$tmp"
+    mv -f "$tmp" "$(identity_file "$T3CODE_THREAD_ID")"
+  )
   log "$login" "kynes token for $owner"
   echo "This thread now commits as $login in $owner repositories, within the directives above."
 }
@@ -108,7 +142,13 @@ cmd=${1:-show}
 case "$cmd" in
   show)
     require_thread
-    handle=$(lookup "$T3CODE_THREAD_ID")
+    if [ -n "$behind_helper" ]; then
+      handle=$(identity "$T3CODE_THREAD_ID")
+      if [ -n "$handle" ] && ! is_bot; then echo "$handle"; exit 0; fi
+      handle=""
+    else
+      handle=$(lookup "$T3CODE_THREAD_ID")
+    fi
     if [ -z "$handle" ]; then
       echo "git operator: no operator is registered for thread $T3CODE_THREAD_ID" >&2
       if [ -r "$(thread_file "$bots_dir" "$T3CODE_THREAD_ID")" ]; then
@@ -121,7 +161,7 @@ case "$cmd" in
   bot)  # apart from `show`, whose callers take what it prints for an operator to copy or compare
     require_thread
     bot=$(thread_file "$bots_dir" "$T3CODE_THREAD_ID")
-    if [ -n "$(lookup "$T3CODE_THREAD_ID")" ] || [ ! -r "$bot" ]; then
+    if ! is_bot; then
       echo "git operator: thread $T3CODE_THREAD_ID does not commit as a bot" >&2
       exit 1
     fi
@@ -151,6 +191,14 @@ case "$cmd" in
       esac
       shift
     done
+    if [ -n "$behind_helper" ]; then
+      if [ -n "$source_thread" ] && [ -z "$handle" ]; then
+        exec kiroshi-git-identity copy --from "$source_thread"  # beside the helper, which is on PATH
+      fi
+      echo "git operator: Kiroshi's Git Identity decides who this thread commits as. Ask the user to choose" >&2
+      echo "     \"Use my identity\" in the thread details card in T3 Code." >&2
+      exit 1
+    fi
     if [ -n "$source_thread" ]; then
       [ -z "$handle" ] || { echo "git operator: give a handle or --from, not both" >&2; exit 2; }
       handle=$(lookup "$source_thread")

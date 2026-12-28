@@ -15,7 +15,12 @@ if [ -n "${OPERATOR:-${GIT_OPERATOR:-}}" ]; then
   exec ssh "$@"   # unreachable in practice: the shim overrides core.sshCommand with -c
 fi
 ops=$(ls "$HOME/.config/git/operators" 2>/dev/null | tr '\n' ' ')
-if [ -n "$T3CODE_THREAD_ID" ]; then
+if [ -n "$T3CODE_THREAD_ID" ] && [ -n "$KIROSHI_GIT_SHIM_DEPTH" ]; then
+  # Kiroshi's Git Identity decides who the thread is, and gives Git another command than this one with their key
+  echo "git: SSH push requires an SSH key, and this thread's identity has none for it. A person adds their public key in" >&2
+  echo "     Settings → Plugins → Git Identity, then chooses \"Use my identity\" in the thread details card." >&2
+  exit 1
+elif [ -n "$T3CODE_THREAD_ID" ]; then
   echo "git: SSH push requires an operator; none is registered for this thread ($T3CODE_THREAD_ID)." >&2
   echo "     Ask the user which operator they are, then run: git operator set <handle>" >&2
 else

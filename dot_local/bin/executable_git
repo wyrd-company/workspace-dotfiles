@@ -12,6 +12,9 @@
 #      Everything else (including fetch, clone and tags) passes through.
 # T3 Code's server can write snapshot objects with its own identity through `commit-tree`.
 #
+# In a thread behind the helper of Kiroshi's Git Identity, the helper decides instead, and only the bot of 3 is left to
+# this file.
+#
 # Identity = user.name, user.email (chosen by the GitHub owner of `origin`) and core.sshCommand
 # selecting the operator's key in the forwarded ssh-agent. See `git operator --help` for the
 # thread registry.
@@ -35,14 +38,16 @@ if [[ ! "$depth" =~ ^([0-9]|1[0-9])$ ]]; then
 fi
 export WYRD_GIT_SHIM_DEPTH=$((depth + 1))
 
-# The real git: the first `git` on PATH that is not this file.
+# The real git: the first `git` on PATH after this file. One before it, such as the helper of Kiroshi's Git Identity,
+# took this file for its own real git and would call it again.
 self_dir=$(cd -P -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 real_git=${WYRD_REAL_GIT:-}
 if [ -z "$real_git" ]; then
   IFS=: read -r -a path_dirs <<<"$PATH"
   for d in "${path_dirs[@]}"; do
-    [ -n "$d" ] && [ "$(cd -P -- "$d" 2>/dev/null && pwd)" != "$self_dir" ] || continue
-    if [ -x "$d/git" ] && [ ! -d "$d/git" ]; then real_git="$d/git"; break; fi
+    [ -n "$d" ] || continue
+    if [ "$(cd -P -- "$d" 2>/dev/null && pwd)" = "$self_dir" ]; then real_git=""; continue; fi
+    if [ -z "$real_git" ] && [ -x "$d/git" ] && [ ! -d "$d/git" ]; then real_git="$d/git"; fi
   done
 fi
 [ -n "$real_git" ] || { echo "git shim: no real git found on PATH" >&2; exit 127; }
@@ -71,6 +76,73 @@ while [ $i -lt ${#args[@]} ]; do
 done
 command_args=("${args[@]:$i}")
 lookup_prefix=("${prefix[@]}")
+
+thread_file() { # thread_file <directory> <thread id>; ids may contain `/`, `:` and `%`
+  local id=$2
+  id=${id//%/%25}; id=${id//\//%2F}
+  printf '%s/%s' "$1" "$id"
+}
+
+find_owner() { # set `owner` to the GitHub owner of `origin`, or to nothing
+  local remote
+  remote=$(query_git "${prefix[@]}" remote get-url origin 2>/dev/null) || {
+    # Origin is optional. Report shim re-entry even though ordinary lookup errors are quiet.
+    if [ "$?" -eq "$recursive_query_status" ]; then reject_recursive_query "$real_git"; fi
+  }
+  owner=$(printf '%s' "$remote" | sed -nE 's#^(git@github\.com:|ssh://git@github\.com/|https://github\.com/)([^/]+)/.*$#\2#p')
+}
+
+# Run git as the bot of this thread's agent, when the thread's Kynes token grants it for the owner of
+# `origin`. The token is checked on every call, so a revoked or expired one stops the next commit or push;
+# --no-offline, as a client set to work offline would skip the revocations.
+# Says why and returns when it may not.
+run_as_bot() {
+  local login email token github
+  { read -r login && read -r email && read -r token; } <"$(thread_file "$bots_dir" "$T3CODE_THREAD_ID")" || return
+  find_owner
+  if [ -z "$owner" ]; then
+    echo "git: this thread commits as $login only in GitHub repositories, and 'origin' is not one." >&2
+    return
+  fi
+  KYNES_TOKEN=$token kynes verify --no-offline --grant "commit-as-bot=$owner" >/dev/null || {
+    echo "git: this thread's Kynes token does not let it commit or push as $login for '$owner'." >&2
+    return
+  }
+  # The bot is a GitHub App, which has no SSH key: Git gets its credentials, and HTTPS in place of SSH, for this
+  # owner's repositories only. Git matches them to the address it pushes to, whatever `origin` or its push URL says,
+  # so a push to any other meets git-ssh-guard or has no credentials, and fails.
+  github="https://github.com/$owner"
+  export GH_LOGIN=$login  # the App git-credential-automation mints a token for
+  export GIT_COMMITTER_NAME="$login" GIT_COMMITTER_EMAIL="$email" GIT_SSH_COMMAND="$self_dir/git-ssh-guard"
+  unset GIT_AUTHOR_NAME GIT_AUTHOR_EMAIL GIT_SSH OPERATOR
+  exec "$real_git" \
+    "${prefix[@]}" \
+    -c user.name="$login" \
+    -c user.email="$email" \
+    -c "credential.$github.helper=" \
+    -c "credential.$github.helper=automation" \
+    -c credential.https://github.com.useHttpPath=true \
+    -c "url.$github/.insteadOf=git@github.com:$owner/" \
+    -c "url.$github/.insteadOf=ssh://git@github.com/$owner/" \
+    "${invocation_args[@]}"
+}
+
+# Behind the helper of Kiroshi's Git Identity, in a thread. The helper has stopped a commit or push of a thread without
+# an identity, and names the identity of any other with `-c user.name`, so there is nothing left to decide for a
+# person. It knows no bots: `git operator set --token` gave the thread a record with the bot's name, and the token
+# behind that name is checked here.
+if [ -n "${T3CODE_THREAD_ID:-}" ] && [ -n "${KIROSHI_GIT_SHIM_DEPTH:-}" ]; then
+  bot=""
+  { read -r bot <"$(thread_file "$bots_dir" "$T3CODE_THREAD_ID")"; } 2>/dev/null
+  for a in "${prefix[@]}"; do
+    if [ -n "$bot" ] && [ "$a" = "user.name=$bot" ]; then
+      invocation_args=("${command_args[@]}")
+      run_as_bot
+      exit 1
+    fi
+  done
+  exec "$real_git" "$@"
+fi
 
 # Git expands ordinary aliases internally, without invoking this shim again. Split alias words
 # using Git's quote/backslash rules (never eval), and classify the expanded invocation.
@@ -313,12 +385,6 @@ needs_identity() {
   esac
 }
 
-thread_file() { # thread_file <directory> <thread id>; ids may contain `/`, `:` and `%`
-  local id=$2
-  id=${id//%/%25}; id=${id//\//%2F}
-  printf '%s/%s' "$1" "$id"
-}
-
 t3_server_snapshot() {
   [ "$sub" = commit-tree ] || return 1
   [ -z "${T3CODE_THREAD_ID+x}${OPERATOR+x}" ] || return 1
@@ -352,50 +418,6 @@ ask_message() {
     echo "git: '$sub' requires an operator. Run: git <handle> $sub ..." >&2
   fi
   echo "     Known operators: $(known_operators)" >&2
-}
-
-find_owner() { # set `owner` to the GitHub owner of `origin`, or to nothing
-  local remote
-  remote=$(query_git "${prefix[@]}" remote get-url origin 2>/dev/null) || {
-    # Origin is optional. Report shim re-entry even though ordinary lookup errors are quiet.
-    if [ "$?" -eq "$recursive_query_status" ]; then reject_recursive_query "$real_git"; fi
-  }
-  owner=$(printf '%s' "$remote" | sed -nE 's#^(git@github\.com:|ssh://git@github\.com/|https://github\.com/)([^/]+)/.*$#\2#p')
-}
-
-# Run git as the bot of this thread's agent, when the thread's Kynes token grants it for the owner of
-# `origin`. The token is checked on every call, so a revoked or expired one stops the next commit or push;
-# --no-offline, as a client set to work offline would skip the revocations.
-# Says why and returns when it may not.
-run_as_bot() {
-  local login email token github
-  { read -r login && read -r email && read -r token; } <"$(thread_file "$bots_dir" "$T3CODE_THREAD_ID")" || return
-  find_owner
-  if [ -z "$owner" ]; then
-    echo "git: this thread commits as $login only in GitHub repositories, and 'origin' is not one." >&2
-    return
-  fi
-  KYNES_TOKEN=$token kynes verify --no-offline --grant "commit-as-bot=$owner" >/dev/null || {
-    echo "git: this thread's Kynes token does not let it commit or push as $login for '$owner'." >&2
-    return
-  }
-  # The bot is a GitHub App, which has no SSH key: Git gets its credentials, and HTTPS in place of SSH, for this
-  # owner's repositories only. Git matches them to the address it pushes to, whatever `origin` or its push URL says,
-  # so a push to any other meets git-ssh-guard or has no credentials, and fails.
-  github="https://github.com/$owner"
-  export GH_LOGIN=$login  # the App git-credential-automation mints a token for
-  export GIT_COMMITTER_NAME="$login" GIT_COMMITTER_EMAIL="$email" GIT_SSH_COMMAND="$self_dir/git-ssh-guard"
-  unset GIT_AUTHOR_NAME GIT_AUTHOR_EMAIL GIT_SSH OPERATOR
-  exec "$real_git" \
-    "${prefix[@]}" \
-    -c user.name="$login" \
-    -c user.email="$email" \
-    -c "credential.$github.helper=" \
-    -c "credential.$github.helper=automation" \
-    -c credential.https://github.com.useHttpPath=true \
-    -c "url.$github/.insteadOf=git@github.com:$owner/" \
-    -c "url.$github/.insteadOf=ssh://git@github.com/$owner/" \
-    "${invocation_args[@]}"
 }
 
 # Accept the previous name while launchers switch. Pass only OPERATOR to nested Git calls.
