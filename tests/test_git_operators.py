@@ -84,10 +84,10 @@ class GitOperatorTests(unittest.TestCase):
             '    echo "error: the token is not valid: $reason" >&2; exit 1 ;;\n'
             'esac\n'
             'case "$KYNES_TOKEN $*" in\n'
-            '  "good verify --no-offline --json") echo \'{"grants":[{"name":"merge","value":"a"},{"name":"commit-as-bot","value":"wyrd-company"}]}\' ;;\n'
-            '  "other verify --no-offline --json") echo \'{"grants":[{"name":"merge","value":"a"}]}\' ;;\n'
+            '  "good verify --no-offline --json") echo \'{"operator":"\'${SIGNER-person}\'","grants":[{"name":"merge","value":"a"},{"name":"commit-as-bot","value":"wyrd-company"}]}\' ;;\n'
+            '  "other verify --no-offline --json") echo \'{"operator":"person","grants":[{"name":"merge","value":"a"}]}\' ;;\n'
             '  *" verify --no-offline") echo "Directive: open a pull request" ;;\n'
-            '  "good verify --no-offline --grant commit-as-bot=wyrd-company") ;;\n'
+            '  "good verify --no-offline --json --grant commit-as-bot=wyrd-company") echo \'{"operator":"\'${SIGNER-person}\'"}\' ;;\n'
             '  *) echo "error: the grant is not held" >&2; exit 4 ;;\n'
             'esac\n'
         )
@@ -99,6 +99,9 @@ class GitOperatorTests(unittest.TestCase):
         home_bin = self.home / ".local/bin"
         home_bin.mkdir(parents=True)
         (home_bin / "git").symlink_to(self.bin / "git")
+        apps = self.home / ".config/gh-vault-agent-app-token/config.yml"
+        apps.parent.mkdir(parents=True)
+        apps.write_text("# Apps\nharnesses:\n  claude: agent[bot]   # CLAUDECODE\n\napps:\n  agent[bot]:\n    app_id: 1\n  automation[bot]:\n    app_id: 2\n")
         operators = self.home / ".config/git/operators"
         operators.mkdir(parents=True)
         (operators / "person").write_text(
@@ -615,6 +618,12 @@ class GitOperatorTests(unittest.TestCase):
                 self.assertIn(why, self.assert_requires_operator(*commit, thread=True).stderr)
         self.assertEqual(self.run_git("rev-parse", "HEAD").stdout, before)
 
+    def test_a_bot_stops_when_its_signer_is_no_operator_of_the_workspace(self):
+        self.set_token()
+        for command in (("commit", "--allow-empty", "-m", "blocked"), ("push", str(self.remote), "HEAD")):
+            result = self.assert_requires_operator(*command, thread=True, settings={"SIGNER": "fork-operator"})
+            self.assertIn("signed by 'fork-operator'", result.stderr)
+
     def test_bot_pushes_over_https_to_the_granted_owner_only(self):
         self.set_token()
         for remote in ("origin", "ssh://git@github.com/wyrd-company/example.git"):
@@ -666,6 +675,9 @@ class GitOperatorTests(unittest.TestCase):
             ("invalid", {}, "the token is not valid"),
             ("other", {}, "no commit-as-bot grant"),
             ("good", {"GH_VIEWER": "a-person"}, "not a bot"),
+            ("good", {"GH_VIEWER": "automation[bot]"}, "not the bot of an agent"),
+            ("good", {"SIGNER": "fork-operator"}, "signed by 'fork-operator'"),
+            ("good", {"SIGNER": ""}, "no operator of this workspace"),
         ):
             with self.subTest(token=token, settings=settings):
                 result = self.set_token(token, settings, check=False)

@@ -97,17 +97,23 @@ find_owner() { # set `owner` to the GitHub owner of `origin`, or to nothing
 # --no-offline, as a client set to work offline would skip the revocations.
 # Says why and returns when it may not.
 run_as_bot() {
-  local login email token github
+  local login email token github signer
   { read -r login && read -r email && read -r token; } <"$(thread_file "$bots_dir" "$T3CODE_THREAD_ID")" || return
   find_owner
   if [ -z "$owner" ]; then
     echo "git: this thread commits as $login only in GitHub repositories, and 'origin' is not one." >&2
     return
   fi
-  KYNES_TOKEN=$token kynes verify --no-offline --grant "commit-as-bot=$owner" >/dev/null || {
+  signer=$(KYNES_TOKEN=$token kynes verify --no-offline --json --grant "commit-as-bot=$owner") || {
     echo "git: this thread's Kynes token does not let it commit or push as $login for '$owner'." >&2
     return
   }
+  # Forks share a Kynes service, whose operators can each sign any grant. Only those of this workspace count here.
+  signer=$(jq -r '.operator // empty' <<<"$signer")
+  if [ -z "$signer" ] || [ ! -r "$operators_dir/$signer" ]; then
+    echo "git: this thread's Kynes token is signed by '$signer', who is no operator of this workspace." >&2
+    return
+  fi
   # The bot is a GitHub App, which has no SSH key: Git gets its credentials, and HTTPS in place of SSH, for this
   # owner's repositories only. Git matches them to the address it pushes to, whatever `origin` or its push URL says,
   # so a push to any other meets git-ssh-guard or has no credentials, and fails.
