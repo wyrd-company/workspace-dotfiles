@@ -87,16 +87,15 @@ class GitOperatorTests(unittest.TestCase):
             '  "good attenuate --no-offline --as t3-thread:test-thread --to t3-thread:child-thread --keep commit-as-bot=wyrd-company")\n'
             '    [ -z "${SEALED:-}" ] || { echo "error: refused: grant-not-delegable" >&2; exit 1; }; echo good ;;\n'
             '  "good verify --no-offline --as t3-thread:test-thread --json") echo \'{"grants":[{"name":"commit-as-bot","value":"wyrd-company"}]}\' ;;\n'
-            '  "good verify --no-offline --json") echo \'{"operator":"\'${SIGNER-person}\'","grants":[{"name":"merge","value":"a"},{"name":"commit-as-bot","value":"wyrd-company"}]}\' ;;\n'
+            '  "good verify --no-offline --json") echo \'{"operator":"\'${SIGNER-person}\'","grants":[{"name":"merge","value":"a"},{"name":"commit-as-bot","value":"\'${GRANT-wyrd-company}\'"}]}\' ;;\n'
             '  "other verify --no-offline --json") echo \'{"operator":"person","grants":[{"name":"merge","value":"a"}]}\' ;;\n'
             '  *" verify --no-offline") echo "Directive: open a pull request" ;;\n'
-            '  "good verify --no-offline --json --grant commit-as-bot=wyrd-company") echo \'{"operator":"\'${SIGNER-person}\'"}\' ;;\n'
             '  *) echo "error: the grant is not held" >&2; exit 4 ;;\n'
             'esac\n'
         )
         kynes.chmod(0o755)
         gh = self.bin / "gh"
-        gh.write_text('#!/bin/sh\n[ "$GH_OWNER" = wyrd-company ] && echo "${GH_VIEWER:-agent[bot]} 42"\n')
+        gh.write_text('#!/bin/sh\n[ "$GH_OWNER" = "${GRANT-wyrd-company}" ] && echo "${GH_VIEWER:-agent[bot]} 42"\n')
         gh.chmod(0o755)
         self.home = self.root / "home"
         home_bin = self.home / ".local/bin"
@@ -105,6 +104,8 @@ class GitOperatorTests(unittest.TestCase):
         apps = self.home / ".config/gh-vault-agent-app-token/config.yml"
         apps.parent.mkdir(parents=True)
         apps.write_text("# Apps\nharnesses:\n  claude: agent[bot]   # CLAUDECODE\n  codex: other-agent[bot]\n\napps:\n  agent[bot]:\n    app_id: 1\n  automation[bot]:\n    app_id: 2\n")
+        self.workspace = self.root / "workspace.yml"
+        self.workspace.write_text('name: Example\norg: wyrd-company\nupstream_org: ""\n')
         operators = self.home / ".config/git/operators"
         operators.mkdir(parents=True)
         (operators / "person").write_text(
@@ -127,6 +128,7 @@ class GitOperatorTests(unittest.TestCase):
             PATH=str(self.bin) + os.pathsep + os.environ["PATH"],
             WYRD_REAL_GIT=REAL_GIT,
             WYRD_KIROSHI_STATE=str(self.root / "kiroshi"),
+            WYRD_WORKSPACE_CONFIG=str(self.workspace),
             GIT_CONFIG_NOSYSTEM="1",
             GIT_ALLOW_PROTOCOL="file:ssh",  # SSH resolves to the fixture above
             GIT_TERMINAL_PROMPT="0",
@@ -613,7 +615,7 @@ class GitOperatorTests(unittest.TestCase):
             result = self.assert_requires_operator(*command, thread=True, settings={"REVOKED": "yes"})
             self.assertIn("the token is not valid", result.stderr)
         for origin, why in (
-            ("git@github.com:another-owner/example.git", "for 'another-owner'"),
+            ("git@github.com:another-owner/example.git", "is of 'another-owner'"),
             (str(self.remote), "'origin' is not one"),
         ):
             with self.subTest(origin=origin):
@@ -626,6 +628,35 @@ class GitOperatorTests(unittest.TestCase):
         for command in (("commit", "--allow-empty", "-m", "blocked"), ("push", str(self.remote), "HEAD")):
             result = self.assert_requires_operator(*command, thread=True, settings={"SIGNER": "fork-operator"})
             self.assertIn("signed by 'fork-operator'", result.stderr)
+
+    def test_a_workspace_of_a_fork_has_its_own_bots_for_its_own_organisation(self):
+        """Whatever a token says and wherever an App is installed, a workspace's bots are for its `org` only."""
+        self.set_token()  # registered while the workspace was upstream's
+        commit = ("commit", "--allow-empty", "-m", "by a bot")
+        self.workspace.write_text("org: fork-org  # as the fork's App map spells it\n")
+        for run in (self.run_git, self.behind_helper):
+            with self.subTest(run=run.__name__):
+                refused = run(*commit, settings={"T3CODE_THREAD_ID": "test-thread"})
+                self.assertEqual(refused.returncode, 1)
+                self.assertIn("only in repositories of 'fork-org'", refused.stderr)
+        thread = {"T3CODE_THREAD_ID": "fork-thread", "KYNES_TOKEN": "good"}
+        upstreams = self.run_git("operator", "set", "--token", settings=thread)
+        self.assertEqual(upstreams.returncode, 1)
+        self.assertIn("no commit-as-bot grant for 'fork-org'", upstreams.stderr)
+        # GitHub shows an owner's name in another case than the App map or an address may have
+        thread["GRANT"] = "Fork-Org"
+        self.run_git("remote", "set-url", "origin", "git@github.com:FORK-org/example.git", check=True)
+        self.run_git("operator", "set", "--token", settings=thread, check=True)
+        self.run_git(*commit, settings=thread, check=True)
+        self.assertIn("agent[bot]", self.last_commit())
+        self.run_git("remote", "set-url", "origin", "git@github.com:wyrd-company/example.git", check=True)
+        self.assertEqual(self.run_git(*commit, settings=thread).returncode, 1)
+
+    def test_a_bot_needs_the_organisation_of_its_workspace(self):
+        self.set_token()
+        self.workspace.write_text("name: Example\n")
+        self.assertEqual(self.run_git("commit", "--allow-empty", "-m", "blocked", thread=True).returncode, 1)
+        self.assertNotEqual(self.set_token(check=False).returncode, 0)
 
     def test_bot_pushes_over_https_to_the_granted_owner_only(self):
         self.set_token()

@@ -92,24 +92,31 @@ find_owner() { # set `owner` to the GitHub owner of `origin`, or to nothing
   owner=$(printf '%s' "$remote" | sed -nE 's#^(git@github\.com:|ssh://git@github\.com/|https://github\.com/)([^/]+)/.*$#\2#p')
 }
 
-# Run git as the bot of this thread's agent, when the thread's Kynes token grants it for the owner of
-# `origin`. The token is checked on every call, so a revoked or expired one stops the next commit or push;
+# Run git as the bot of this thread's agent, in the repositories of the workspace's own organisation, when the thread's
+# Kynes token grants that. Which bots a workspace has comes from its configuration, and they are for its organisation: a
+# fork's workspaces have others, for the fork's, wherever else either's Apps happen to be installed. The token is checked on every call, so a revoked or expired one stops the next commit or push;
 # --no-offline, as a client set to work offline would skip the revocations.
 # Says why and returns when it may not.
 run_as_bot() {
-  local login email token github signer
+  local login email token github says signer org
   { read -r login && read -r email && read -r token; } <"$(thread_file "$bots_dir" "$T3CODE_THREAD_ID")" || return
   find_owner
   if [ -z "$owner" ]; then
     echo "git: this thread commits as $login only in GitHub repositories, and 'origin' is not one." >&2
     return
   fi
-  signer=$(KYNES_TOKEN=$token kynes verify --no-offline --json --grant "commit-as-bot=$owner") || {
+  org=$(sed -nE 's/^org:[[:space:]]*"?([^"#[:space:]]+).*$/\1/p' "${WYRD_WORKSPACE_CONFIG:-/etc/workspace/config.yml}")
+  if [ -z "$org" ] || [ "${owner,,}" != "${org,,}" ]; then
+    echo "git: the bots of this workspace commit and push only in repositories of '$org', and 'origin' is of '$owner'." >&2
+    return
+  fi
+  if ! says=$(KYNES_TOKEN=$token kynes verify --no-offline --json) || ! jq -e --arg org "$org" \
+    'any(.grants[]; .name == "commit-as-bot" and (.value | ascii_downcase) == ($org | ascii_downcase))' <<<"$says" >/dev/null; then
     echo "git: this thread's Kynes token does not let it commit or push as $login for '$owner'." >&2
     return
-  }
+  fi
   # Forks share a Kynes service, whose operators can each sign any grant. Only those of this workspace count here.
-  signer=$(jq -r '.operator // empty' <<<"$signer")
+  signer=$(jq -r '.operator // empty' <<<"$says")
   if [ -z "$signer" ] || [ ! -r "$operators_dir/$signer" ]; then
     echo "git: this thread's Kynes token is signed by '$signer', who is no operator of this workspace." >&2
     return
