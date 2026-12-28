@@ -8,9 +8,9 @@ conversations search "frost warning script fails" --workspace garden --since 202
 conversations open 'xolotl/devcontainer/garden/codex/0123' --at 41
 ```
 
-A result has the time, the harness, the workspace, the role, an excerpt and the command that opens the conversation at that message. The same text is one result, with the number of other places where it stands and the command that lists them. An opened conversation shows where text may be missing. `conversations --help` and `conversations search --help` give the options, the filters and the exit codes.
+A result has the time, the harness, the workspace, the role, an excerpt and the command that opens the conversation at that message. The same text is one result, with the number of other places where it stands and the command that lists them. An opened conversation shows where text may be missing. `conversations --help` gives the exit codes, and the `--help` of each of its commands the options and filters.
 
-A question is checked for secrets first. When it holds one, when it could not be checked, or when the embedding service gives no answer, the question is not embedded: the command answers from keywords alone and says why.
+A question is checked for secrets first. When this check fails, the question is sent nowhere: the command stops and says how to try again. When the question holds a secret, when the store could not check it for withdrawn secrets, or when the embedding service gives no answer, the question is not embedded: the command answers from keywords alone and says why.
 
 ## What a workspace needs
 
