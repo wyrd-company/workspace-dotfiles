@@ -737,8 +737,21 @@ class GitOperatorTests(unittest.TestCase):
                 self.assertEqual(self.last_commit(), f"{person}|{person}")
         self.behind_helper("status", check=True)
         self.behind_helper("status", thread="other-thread", check=True)
-        marks = self.home / ".local/state/kiroshi-git-identity/helper"  # for the plugin's page
-        self.assertEqual(sorted(mark.name for mark in marks.iterdir()), ["installed", "running"])
+
+    @unittest.skipUnless(shutil.which("chezmoi"), "needs chezmoi")
+    def test_the_plugins_page_finds_its_helper_in_use_before_the_plugin_runs(self):
+        """Its check runs as soon as the plugin does, and would ask an owner to install the helper by hand."""
+        state = self.home / ".local/state/kiroshi-git-identity"
+        state.mkdir(parents=True)  # mounted by the workspace template
+        for _ in range(2):  # the second apply, over a folder in use, changes nothing
+            subprocess.run(["chezmoi", "--source", str(ROOT), "--destination", str(self.home), "--config", os.devnull,
+                            "--config-format", "yaml", "--persistent-state", str(self.root / "state.boltdb"), "--no-tty",
+                            "apply", str(state)], check=True, capture_output=True, text=True, timeout=30, env=self.env)
+            self.give_identity()
+        self.assertEqual((state / "helper/running").read_text(), "")
+        self.assertEqual((state / "helper/installed").read_text(), "0\n")
+        self.assertTrue((state / "threads/test-thread.json").exists())
+        self.assertEqual({path.stat().st_mode & 0o777 for path in (state, state / "helper")}, {0o700})
 
     def test_git_identity_is_turned_on_and_off_in_kiroshi_alone(self):
         self.run_git("operator", "set", "person", thread=True, check=True)

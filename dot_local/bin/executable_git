@@ -140,11 +140,6 @@ if [ -n "${T3CODE_THREAD_ID:-}" ] && [ -z "${KIROSHI_GIT_SHIM_DEPTH:-}" ]; then
   if [ -n "$helper" ]; then
     # The Agent unpacks files without their mode, and the helper has Git start it by name
     [ -x "$helper/git" ] || chmod u+x "$helper"/* || exit 1
-    identity_state=${KIROSHI_GIT_IDENTITY_STATE_DIR:-${XDG_STATE_HOME:-$HOME/.local/state}/kiroshi-git-identity}/helper
-    if [ ! -e "$identity_state/running" ]; then
-      # What the helper's own installer and T3 Code leave, so that the plugin's page asks nobody to install it
-      (umask 077 && mkdir -p "$identity_state" && date +%s >"$identity_state/installed" && : >"$identity_state/running")
-    fi
     KIROSHI_REAL_GIT="$self_dir/git" PATH="$PATH:$helper" exec "$helper/git" "$@"
   fi
 fi
