@@ -130,16 +130,19 @@ run_as_bot() {
 # Behind the helper of Kiroshi's Git Identity, in a thread. The helper has stopped a commit or push of a thread without
 # an identity, and names the identity of any other with `-c user.name`, so there is nothing left to decide for a
 # person. It knows no bots: `git operator set --token` gave the thread a record with the bot's name, and the token
-# behind that name is checked here.
+# behind that name is checked here. A record copied from a bot's thread comes without a token.
 if [ -n "${T3CODE_THREAD_ID:-}" ] && [ -n "${KIROSHI_GIT_SHIM_DEPTH:-}" ]; then
   bot=""
   { read -r bot <"$(thread_file "$bots_dir" "$T3CODE_THREAD_ID")"; } 2>/dev/null
   for a in "${prefix[@]}"; do
-    if [ -n "$bot" ] && [ "$a" = "user.name=$bot" ]; then
+    [[ "$a" = "user.name="*"[bot]" ]] || continue
+    if [ "$a" = "user.name=$bot" ]; then
       invocation_args=("${command_args[@]}")
       run_as_bot
-      exit 1
+    else
+      echo "git: this thread holds no Kynes token to commit or push as ${a#user.name=}. See: git operator --help" >&2
     fi
+    exit 1
   done
   exec "$real_git" "$@"
 fi

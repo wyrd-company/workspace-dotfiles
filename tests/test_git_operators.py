@@ -760,6 +760,30 @@ class GitOperatorTests(unittest.TestCase):
         self.behind_helper(*commit, settings={"REVOKED": "yes"}, check=True)
         self.assertIn("Kiroshi Person", self.last_commit())
         self.assertNotEqual(self.behind_helper("operator", "bot").returncode, 0)
+        again = self.behind_helper("operator", "set", "--token", settings={"KYNES_TOKEN": "good"}, check=True)
+        self.assertIn("has taken this thread over", again.stdout)
+        self.behind_helper(*commit, check=True)
+        self.assertIn("Kiroshi Person", self.last_commit())
+
+    def test_behind_git_identity_a_first_token_takes_the_place_of_an_identity(self):
+        self.run_git("remote", "set-url", "origin", "git@github.com:wyrd-company/example.git", check=True)
+        self.give_identity()  # as opening the thread in T3 Code does
+        self.behind_helper("operator", "set", "--token", settings={"KYNES_TOKEN": "good"}, check=True)
+        self.behind_helper("commit", "--allow-empty", "-qm", "by the bot", check=True)
+        self.assertIn("agent[bot]", self.last_commit())
+
+    def test_behind_git_identity_a_bots_record_is_worth_nothing_without_its_token(self):
+        self.run_git("remote", "set-url", "origin", "git@github.com:wyrd-company/example.git", check=True)
+        self.behind_helper("operator", "set", "--token", settings={"KYNES_TOKEN": "good"}, check=True)
+        copied = self.behind_helper("operator", "set", "--from", "test-thread", thread="child-thread")
+        self.assertEqual(copied.returncode, 1)
+        self.assertIn("not copied", copied.stderr)
+        records = self.home / ".local/state/kiroshi-git-identity/threads"
+        shutil.copy(records / "test-thread.json", records / "child-thread.json")  # with the plugin's own command
+        for command in (("commit", "--allow-empty", "-m", "blocked"), ("push", str(self.remote), "HEAD")):
+            result = self.behind_helper(*command, thread="child-thread")
+            self.assertEqual(result.returncode, 1)
+            self.assertIn("holds no Kynes token", result.stderr)
 
     def test_behind_git_identity_git_operator_leaves_people_to_it(self):
         self.assertEqual(self.behind_helper("operator", "show").returncode, 1)

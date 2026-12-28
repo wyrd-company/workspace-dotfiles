@@ -97,6 +97,15 @@ set_token() { # keep the Kynes token in KYNES_TOKEN, with the name and email of 
     echo "This thread already commits as $current, so it needs no token."
     return
   fi
+  # The first token takes the place of an identity, which opening the thread in T3 Code is enough to give it. A person
+  # in the place of a bot has taken the thread over.
+  if [ -n "$behind_helper" ] && [ -r "$(thread_file "$bots_dir" "$T3CODE_THREAD_ID")" ] && ! is_bot; then
+    current=$(identity "$T3CODE_THREAD_ID")
+    if [ -n "$current" ]; then
+      echo "$current has taken this thread over from its bot, so it needs no token."
+      return
+    fi
+  fi
   # Shows the agent what the token says, with the directives it must follow
   kynes verify --no-offline || {
     echo "git operator: the token was not kept." >&2
@@ -193,6 +202,10 @@ case "$cmd" in
     done
     if [ -n "$behind_helper" ]; then
       if [ -n "$source_thread" ] && [ -z "$handle" ]; then
+        case "$(identity "$source_thread")" in *"[bot] <"*)
+          echo "git operator: thread $source_thread commits as a bot by a Kynes token, which is not copied." >&2
+          exit 1 ;;
+        esac
         exec kiroshi-git-identity copy --from "$source_thread"  # beside the helper, which is on PATH
       fi
       echo "git operator: Kiroshi's Git Identity decides who this thread commits as. Ask the user to choose" >&2
