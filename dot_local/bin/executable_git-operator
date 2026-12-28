@@ -228,6 +228,12 @@ case "$cmd" in
       shift
     done
     if [ -n "$source_thread" ] && [ -z "$handle" ] && is_bot "$source_thread"; then
+      # A person's thread that a bot's thread sends a message stays that person's
+      current=${behind_helper:+$(identity "$T3CODE_THREAD_ID")}
+      if [ -n "$current" ] && ! is_bot; then
+        echo "This thread already commits as $current."
+        exit 0
+      fi
       take_token_from "$source_thread"
       set_token
       exit 0

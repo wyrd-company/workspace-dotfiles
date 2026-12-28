@@ -856,6 +856,18 @@ class GitOperatorTests(unittest.TestCase):
         passed_on = self.behind_helper("operator", "set", "--from", "child-thread", thread="grandchild-thread")
         self.assertIn("no Kynes token to pass on", passed_on.stderr)
 
+    def test_a_persons_thread_stays_theirs_when_a_bots_thread_sends_it_a_message(self):
+        self.set_token()
+        child = {"T3CODE_THREAD_ID": "child-thread"}
+        self.run_git("operator", "set", "person", settings=child, check=True)
+        for run, name in ((self.run_git, "Selected Person"), (self.behind_helper, "Kiroshi Person")):
+            with self.subTest(run=run.__name__):
+                self.give_identity("child-thread")
+                kept = run("operator", "set", "--from", "test-thread", settings=child, check=True)
+                self.assertIn("already commits as", kept.stdout)
+                run("commit", "--allow-empty", "-qm", "by the person", settings=child, check=True)
+                self.assertEqual(self.last_commit().split("|")[1].split(" <")[0], name)
+
     def test_a_thread_gets_its_own_copy_of_the_token_of_the_bot_that_started_it(self):
         self.set_token()
         for run in (self.run_git, self.behind_helper):
