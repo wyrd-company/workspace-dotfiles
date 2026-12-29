@@ -8,6 +8,7 @@ import datetime as dt
 import json
 import os
 import re
+import signal
 import subprocess
 import sys
 import tempfile
@@ -160,8 +161,34 @@ class NatsKVClient:
         self.vault_field = os.environ.get("REPO_REGISTRY_VAULT_FIELD", DEFAULT_VAULT_FIELD)
         self._tmpdir: tempfile.TemporaryDirectory[str] | None = None
         self._creds_file: str | None = None
+        self._active_proc: subprocess.Popen[str] | None = None
+        self._prev_handlers: dict[int, Any] = {}
+
+    def _cleanup_temp(self) -> None:
+        if self._tmpdir is not None:
+            self._tmpdir.cleanup()
+            self._tmpdir = None
+        self._creds_file = None
+
+    def _handle_termination(self, signum: int, _frame: Any) -> None:
+        proc = self._active_proc
+        if proc is not None and proc.poll() is None:
+            try:
+                proc.terminate()
+                proc.wait(timeout=2)
+            except Exception:
+                try:
+                    proc.kill()
+                except Exception:
+                    pass
+        self._cleanup_temp()
+        raise SystemExit(128 + signum)
 
     def __enter__(self) -> "NatsKVClient":
+        for sig in (signal.SIGTERM, signal.SIGHUP):
+            self._prev_handlers[sig] = signal.getsignal(sig)
+            signal.signal(sig, self._handle_termination)
+
         if self.creds_override:
             if not os.path.isfile(self.creds_override):
                 raise RegistryError(f"NATS credentials file not found: {self.creds_override}")
@@ -196,18 +223,39 @@ class NatsKVClient:
         return self
 
     def __exit__(self, exc_type: Any, exc: Any, tb: Any) -> None:
-        if self._tmpdir is not None:
-            self._tmpdir.cleanup()
-            self._tmpdir = None
-        self._creds_file = None
+        self._cleanup_temp()
+        for sig, prev in self._prev_handlers.items():
+            signal.signal(sig, prev)
+        self._prev_handlers.clear()
 
-    def _run(self, kv_args: list[str], stdin_data: str | None = None) -> subprocess.CompletedProcess[str]:
+    def _run_nats(self, nats_args: list[str], stdin_data: str | None = None) -> subprocess.CompletedProcess[str]:
         assert self._creds_file is not None
-        cmd = [self.nats_bin, "-s", self.server, "--creds", self._creds_file, "kv", *kv_args]
+        cmd = [self.nats_bin, "-s", self.server, "--creds", self._creds_file, *nats_args]
         try:
-            return subprocess.run(cmd, input=stdin_data, capture_output=True, text=True, check=False)
+            proc = subprocess.Popen(
+                cmd,
+                stdin=subprocess.PIPE if stdin_data is not None else subprocess.DEVNULL,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+            )
         except FileNotFoundError as exc:
             raise RegistryError(f"Required command not found: {self.nats_bin}") from exc
+        self._active_proc = proc
+        try:
+            stdout, stderr = proc.communicate(input=stdin_data)
+            return subprocess.CompletedProcess(cmd, proc.returncode, stdout, stderr)
+        finally:
+            if proc.poll() is None:
+                try:
+                    proc.terminate()
+                    proc.wait(timeout=2)
+                except Exception:
+                    proc.kill()
+            self._active_proc = None
+
+    def _run(self, kv_args: list[str], stdin_data: str | None = None) -> subprocess.CompletedProcess[str]:
+        return self._run_nats(["kv", *kv_args], stdin_data=stdin_data)
 
     @staticmethod
     def _is_not_found(stderr: str) -> bool:
@@ -240,9 +288,12 @@ class NatsKVClient:
                     rest = rest[1:]
                 body_text = "\n".join(rest)
 
-        raw_proc = self._run(["get", "--raw", self.bucket, key])
-        if raw_proc.returncode == 0 and raw_proc.stdout.strip():
-            body_text = raw_proc.stdout
+        if revision is not None:
+            raw_proc = self._run(["get", "--revision", str(revision), "--raw", self.bucket, key])
+            if raw_proc.returncode == 0 and raw_proc.stdout.strip():
+                body_text = raw_proc.stdout
+            elif self._is_not_found(raw_proc.stderr):
+                return None
 
         try:
             record = json.loads(body_text)
@@ -276,9 +327,35 @@ class NatsKVClient:
                 )
             raise RegistryError(f"Failed to update {key} in bucket {self.bucket}: {proc.stderr.strip() or proc.returncode}")
 
-    def delete(self, key: str) -> None:
+    def delete(self, key: str, expected_revision: int | None = None) -> None:
         if not key or not key.strip():
             raise RegistryError("Refusing to delete an empty key (that would delete the whole bucket).", EXIT_USAGE)
+        if expected_revision is not None:
+            subject = f"$KV.{self.bucket}.{key}"
+            proc = self._run_nats(
+                [
+                    "pub",
+                    "--jetstream",
+                    "--no-templates",
+                    "-H",
+                    "KV-Operation:DEL",
+                    "-H",
+                    f"Nats-Expected-Last-Subject-Sequence:{expected_revision}",
+                    subject,
+                    "",
+                ]
+            )
+            if proc.returncode != 0:
+                if self._is_exists_error(proc.stderr):
+                    raise RegistryError(
+                        f"Concurrent modification on {key} (expected revision {expected_revision}); entry was not removed.",
+                        EXIT_CONFLICT,
+                    )
+                raise RegistryError(
+                    f"Failed to delete {key} at revision {expected_revision} from bucket {self.bucket}: "
+                    f"{proc.stderr.strip() or proc.returncode}"
+                )
+            return
         proc = self._run(["del", "--force", self.bucket, key])
         if proc.returncode != 0:
             if self._is_not_found(proc.stderr):
@@ -607,6 +684,8 @@ def cmd_register(args: argparse.Namespace, client: NatsKVClient, cfg: dict[str, 
 
 
 def cmd_remove(args: argparse.Namespace, client: NatsKVClient) -> int:
+    if args.expected_workspace is not None and not args.expected_workspace.strip():
+        raise RegistryError("--expected-workspace must not be empty.", EXIT_USAGE)
     host, owner, repo = normalize_repo(args.repo)
     canon = canonical_repo(host, owner, repo)
     key = repo_to_key(host, owner, repo)
@@ -617,9 +696,11 @@ def cmd_remove(args: argparse.Namespace, client: NatsKVClient) -> int:
         else:
             print(f"repo-registry: {canon} is not registered.", file=sys.stderr)
         return EXIT_NOT_FOUND
-    record, _ = found
+    record, rev = found
+    if rev is None:
+        raise RegistryError(f"Could not determine revision for existing entry {key}; refusing unsafe delete.")
 
-    if args.expected_workspace and record.get("workspace") != args.expected_workspace:
+    if args.expected_workspace is not None and record.get("workspace") != args.expected_workspace:
         print(
             f"repo-registry: refusing to remove {canon} — registered in {format_owner_brief(record)}, "
             f"not workspace '{args.expected_workspace}'.",
@@ -638,7 +719,7 @@ def cmd_remove(args: argparse.Namespace, client: NatsKVClient) -> int:
             print("repo-registry: aborted.", file=sys.stderr)
             return EXIT_ERROR
 
-    client.delete(key)
+    client.delete(key, expected_revision=rev)
     if args.json:
         print(json.dumps({"status": "removed", "repo": canon, "key": key, "previous": record}))
     else:
@@ -692,7 +773,7 @@ def scan_workspace_repos(workspace_dir: Path) -> list[tuple[Path, str]]:
         if not project_dir.is_dir() or project_dir.name.startswith("."):
             continue
         for repo_dir in sorted(project_dir.iterdir()):
-            if not repo_dir.is_dir() or repo_dir.name.startswith("."):
+            if not repo_dir.is_dir():
                 continue
             bare = repo_dir / f"{repo_dir.name}.git"
             if not (bare / "HEAD").is_file():
@@ -839,12 +920,19 @@ def main(argv: list[str] | None = None) -> int:
     server = args.server or os.environ.get("REPO_REGISTRY_NATS_URL") or cfg.get("nats_url") or DEFAULT_NATS_URL
     bucket = args.bucket or os.environ.get("REPO_REGISTRY_BUCKET") or DEFAULT_BUCKET
 
-    if args.command in ("check", "register") and os.environ.get("REPO_REGISTRY_SKIP") == "1":
+    if args.command in ("check", "register"):
         label = "conflict check" if args.command == "check" else "registration"
-        print(f"repo-registry: skipping {label} (REPO_REGISTRY_SKIP=1)", file=sys.stderr)
-        if getattr(args, "json", False):
-            print(json.dumps({"status": "skipped_env"}))
-        return EXIT_OK
+        if os.environ.get("REPO_REGISTRY_SKIP") == "1":
+            print(f"repo-registry: skipping {label} (REPO_REGISTRY_SKIP=1)", file=sys.stderr)
+            if getattr(args, "json", False):
+                print(json.dumps({"status": "skipped_env"}))
+            return EXIT_OK
+        check_path = Path(args.path or os.getcwd())
+        if not args.allow_tmp and is_temp_checkout(check_path):
+            print(f"repo-registry: skipping {label} for temporary checkout {check_path}", file=sys.stderr)
+            if getattr(args, "json", False):
+                print(json.dumps({"status": "skipped_tmp", "path": str(check_path)}))
+            return EXIT_OK
 
     try:
         with NatsKVClient(server=server, bucket=bucket) as client:

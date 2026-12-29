@@ -2,9 +2,11 @@ from __future__ import annotations
 
 import json
 import os
+import signal
 import stat
 import subprocess
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -16,6 +18,7 @@ import fnmatch
 import json
 import os
 import sys
+import time
 from pathlib import Path
 
 state_path = Path(os.environ["FAKE_NATS_STATE"])
@@ -25,6 +28,7 @@ args = sys.argv[1:]
 server = None
 creds = None
 i = 0
+mode = None
 while i < len(args):
     if args[i] in ("-s", "--server"):
         server = args[i + 1]
@@ -32,13 +36,14 @@ while i < len(args):
     elif args[i] == "--creds":
         creds = args[i + 1]
         i += 2
-    elif args[i] == "kv":
+    elif args[i] in ("kv", "pub", "publish"):
+        mode = args[i]
         i += 1
         break
     else:
         i += 1
 
-kv_args = args[i:]
+sub_args = args[i:]
 creds_mode = None
 creds_text = None
 if creds and os.path.exists(creds):
@@ -46,7 +51,13 @@ if creds and os.path.exists(creds):
     creds_text = Path(creds).read_text(encoding="utf-8")
 
 with log_path.open("a", encoding="utf-8") as lf:
-    lf.write(json.dumps({"server": server, "creds": creds, "creds_mode": creds_mode, "kv_args": kv_args}) + "\n")
+    lf.write(json.dumps({"server": server, "creds": creds, "creds_mode": creds_mode, "mode": mode, "args": sub_args}) + "\n")
+
+if os.environ.get("FAKE_NATS_SLEEP"):
+    marker = os.environ.get("FAKE_NATS_READY_FILE")
+    if marker:
+        Path(marker).write_text(creds or "", encoding="utf-8")
+    time.sleep(float(os.environ["FAKE_NATS_SLEEP"]))
 
 if creds_text is not None and creds_text.strip() != os.environ.get("EXPECTED_CREDS", "FAKE-NATS-CREDS"):
     print("nats: error: authorization violation", file=sys.stderr)
@@ -60,20 +71,69 @@ else:
 def save():
     state_path.write_text(json.dumps(db), encoding="utf-8")
 
-sub = kv_args[0] if kv_args else ""
-rest = kv_args[1:]
+if mode in ("pub", "publish"):
+    headers = {}
+    pos = []
+    j = 0
+    while j < len(sub_args):
+        a = sub_args[j]
+        if a in ("-H", "--header"):
+            k, v = sub_args[j + 1].split(":", 1)
+            headers[k.strip()] = v.strip()
+            j += 2
+        elif a.startswith("-"):
+            j += 1
+        else:
+            pos.append(a)
+            j += 1
+    subject = pos[0]
+    if not subject.startswith("$KV."):
+        print(f"unexpected pub subject: {subject}", file=sys.stderr)
+        sys.exit(1)
+    _, bucket, key = subject.split(".", 2)
+    b = db["buckets"].setdefault(bucket, {})
+    if os.environ.get("FAKE_NATS_RACE_BUMP") == "1" and key in b:
+        db["seq"] += 1
+        b[key]["rev"] = db["seq"]
+        save()
+    if headers.get("KV-Operation") == "DEL":
+        exp = headers.get("Nats-Expected-Last-Subject-Sequence")
+        cur = b[key]["rev"] if key in b else 0
+        if exp is not None and int(exp) != cur:
+            print(f"nats: error: nats: wrong last sequence: {cur}", file=sys.stderr)
+            sys.exit(1)
+        if key in b:
+            del b[key]
+            save()
+        sys.exit(0)
+    print(f"unsupported pub headers: {headers}", file=sys.stderr)
+    sys.exit(1)
+
+sub = sub_args[0] if sub_args else ""
+rest = sub_args[1:]
 
 if sub == "get":
     raw = False
+    want_rev = None
     pos = []
-    for a in rest:
+    j = 0
+    while j < len(rest):
+        a = rest[j]
         if a == "--raw":
             raw = True
+            j += 1
+        elif a == "--revision":
+            want_rev = int(rest[j + 1])
+            j += 2
         else:
             pos.append(a)
+            j += 1
     bucket, key = pos[0], pos[1]
     entry = db["buckets"].get(bucket, {}).get(key)
     if not entry:
+        print("nats: error: nats: key not found", file=sys.stderr)
+        sys.exit(1)
+    if want_rev is not None and entry["rev"] != want_rev:
         print("nats: error: nats: key not found", file=sys.stderr)
         sys.exit(1)
     if raw:
@@ -398,9 +458,22 @@ class RepoRegistryTests(unittest.TestCase):
         p_noyes = self.run_cli(["remove", "wyrd-company/skills"])
         self.assertEqual(p_noyes.returncode, 2)
 
+        # Empty --expected-workspace must be rejected (exit 2) without deleting.
+        p_empty_ws = self.run_cli(["remove", "wyrd-company/skills", "--expected-workspace", "", "--yes"])
+        self.assertEqual(p_empty_ws.returncode, 2)
+        self.assertEqual(self.run_cli(["lookup", "wyrd-company/skills"]).returncode, 0)
+
         # --expected-workspace mismatch refuses removal with exit 4.
         p_mismatch = self.run_cli(["remove", "wyrd-company/skills", "--expected-workspace", "toolchain", "--yes"])
         self.assertEqual(p_mismatch.returncode, 4)
+
+        # Concurrent revision change between read and delete fails with exit 4 and preserves the entry.
+        p_race = self.run_cli(
+            ["remove", "wyrd-company/skills", "--expected-workspace", "kaizen", "--yes"],
+            extra_env={"FAKE_NATS_RACE_BUMP": "1"},
+        )
+        self.assertEqual(p_race.returncode, 4)
+        self.assertEqual(self.run_cli(["lookup", "wyrd-company/skills"]).returncode, 0)
 
         # Matching --expected-workspace with --yes removes the entry.
         p_ok = self.run_cli(["remove", "wyrd-company/skills", "--expected-workspace", "kaizen", "--yes", "--json"])
@@ -409,15 +482,18 @@ class RepoRegistryTests(unittest.TestCase):
 
         self.assertEqual(self.run_cli(["lookup", "wyrd-company/skills"]).returncode, 3)
 
-    def test_skips_temporary_checkout_paths_by_default(self) -> None:
-        # Without --allow-tmp, paths under TMPDIR (self.root is inside /tmp) are skipped cleanly.
-        p_check = self.run_cli(["check", "wyrd-company/skills", "--path", str(self.root / "workspace/workspaces/skills"), "--json"])
-        self.assertEqual(p_check.returncode, 0, p_check.stderr)
-        self.assertEqual(json.loads(p_check.stdout)["status"], "skipped_tmp")
-
-        p_reg = self.run_cli(["register", "wyrd-company/skills", "--path", str(self.root / "workspace/workspaces/skills"), "--json"])
-        self.assertEqual(p_reg.returncode, 0, p_reg.stderr)
-        self.assertEqual(json.loads(p_reg.stdout)["status"], "skipped_tmp")
+    def test_skips_temporary_checkout_paths_before_bao(self) -> None:
+        # Without --allow-tmp, paths under TMPDIR skip BEFORE reading OpenBao credentials,
+        # both with --path and when cwd itself is under TMPDIR.
+        for cmd in (
+            ["check", "wyrd-company/skills", "--path", str(self.root / "workspace/workspaces/skills"), "--json"],
+            ["check", "wyrd-company/skills", "--json"],
+            ["register", "wyrd-company/skills", "--path", str(self.root / "workspace/workspaces/skills"), "--json"],
+            ["register", "wyrd-company/skills", "--json"],
+        ):
+            p = self.run_cli(cmd, extra_env={"FAKE_BAO_FAIL": "1"}, cwd=self.root)
+            self.assertEqual(p.returncode, 0, f"{cmd}: {p.stderr}")
+            self.assertEqual(json.loads(p.stdout)["status"], "skipped_tmp")
 
         # REPO_REGISTRY_SKIP=1 skips check and register before even calling bao/nats (for migration prep).
         p_skip_check = self.run_cli(
@@ -434,7 +510,7 @@ class RepoRegistryTests(unittest.TestCase):
         self.assertEqual(p_skip_reg.returncode, 0, p_skip_reg.stderr)
         self.assertEqual(json.loads(p_skip_reg.stdout)["status"], "skipped_env")
 
-    def test_sync_scans_bare_repo_folders(self) -> None:
+    def test_sync_scans_bare_repo_folders_including_dot_repos(self) -> None:
         ws_dir = self.root / "workspace"
         skills_dir = ws_dir / "workspaces/skills"
         bare = skills_dir / "skills.git"
@@ -442,22 +518,67 @@ class RepoRegistryTests(unittest.TestCase):
         subprocess.run(["git", "init", "--bare", str(bare)], check=True, capture_output=True)
         subprocess.run(["git", "-C", str(bare), "remote", "add", "origin", "git@github.com:wyrd-company/skills.git"], check=True)
 
+        dotgh_dir = ws_dir / "infra/.github"
+        dotgh_bare = dotgh_dir / ".github.git"
+        dotgh_bare.mkdir(parents=True)
+        subprocess.run(["git", "init", "--bare", str(dotgh_bare)], check=True, capture_output=True)
+        subprocess.run(["git", "-C", str(dotgh_bare), "remote", "add", "origin", "git@github.com:wyrd-company/.github.git"], check=True)
+
+        # Non-repo dotdirs such as .skills must still be ignored.
+        (ws_dir / "workspaces/.skills").mkdir(parents=True)
+
         p_dry = self.run_cli(["sync", "--workspace-dir", str(ws_dir), "--dry-run", "--json"])
         self.assertEqual(p_dry.returncode, 0, p_dry.stderr)
         dry_items = json.loads(p_dry.stdout)
-        self.assertEqual(len(dry_items), 1)
-        self.assertEqual(dry_items[0]["repo"], "github.com/wyrd-company/skills")
-        self.assertEqual(dry_items[0]["status"], "dry_run")
+        self.assertEqual([item["repo"] for item in dry_items], ["github.com/wyrd-company/.github", "github.com/wyrd-company/skills"])
 
         p_sync = self.run_cli(["sync", "--workspace-dir", str(ws_dir), "--json"])
         self.assertEqual(p_sync.returncode, 0, p_sync.stderr)
         sync_items = json.loads(p_sync.stdout)
-        self.assertEqual(len(sync_items), 1)
-        self.assertEqual(sync_items[0]["status"], "created")
+        self.assertEqual(len(sync_items), 2)
+        self.assertTrue(all(item["status"] == "created" for item in sync_items))
 
-        p_lookup = self.run_cli(["lookup", "wyrd-company/skills", "--json"])
+        p_lookup = self.run_cli(["lookup", "wyrd-company/.github", "--json"])
         self.assertEqual(p_lookup.returncode, 0, p_lookup.stderr)
-        self.assertEqual(json.loads(p_lookup.stdout)["project_id"], "proj-skills")
+        self.assertEqual(json.loads(p_lookup.stdout)["project_id"], "proj-dotgithub")
+
+    def test_sigterm_cleans_up_ephemeral_creds_file(self) -> None:
+        ready = self.root / "nats-ready.txt"
+        env = os.environ.copy()
+        env.update(
+            {
+                "WYRD_WORKSPACE_CONFIG": str(self.ws_config),
+                "REPO_REGISTRY_NATS_BIN": str(self.fake_nats),
+                "REPO_REGISTRY_BAO_BIN": str(self.fake_bao),
+                "REPO_REGISTRY_T3C_BIN": str(self.fake_t3c),
+                "FAKE_NATS_STATE": str(self.nats_state),
+                "FAKE_NATS_LOG": str(self.nats_log),
+                "FAKE_T3C_DATA": str(self.t3c_data),
+                "EXPECTED_CREDS": "FAKE-NATS-CREDS",
+                "FAKE_NATS_SLEEP": "10",
+                "FAKE_NATS_READY_FILE": str(ready),
+            }
+        )
+        proc = subprocess.Popen(
+            ["python3", str(SCRIPT), "lookup", "wyrd-company/skills"],
+            env=env,
+            cwd=str(self.root),
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+        deadline = time.monotonic() + 5.0
+        while not ready.exists() and time.monotonic() < deadline:
+            time.sleep(0.05)
+        self.assertTrue(ready.exists(), "fake nats did not start in time")
+        creds_path = Path(ready.read_text(encoding="utf-8").strip())
+        self.assertTrue(creds_path.exists())
+        proc.send_signal(signal.SIGTERM)
+        proc.wait(timeout=5)
+        self.assertEqual(proc.returncode, 128 + signal.SIGTERM)
+        self.assertFalse(creds_path.exists(), f"ephemeral creds file survived SIGTERM: {creds_path}")
+        self.assertFalse(creds_path.parent.exists(), f"ephemeral creds dir survived SIGTERM: {creds_path.parent}")
 
     def test_rejects_invalid_specifiers_and_bao_errors_do_not_leak_creds(self) -> None:
         for bad in ("", "just-one-segment", "a/b/c/d", "wyrd-company/bad repo", "wyrd-company/..", "wyrd-company/a..b"):
