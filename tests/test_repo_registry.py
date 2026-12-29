@@ -142,6 +142,13 @@ if sub == "get":
         print(f"{bucket} > {key} revision: {entry['rev']} created @ 2026-12-29 00:00:00")
         print()
         print(entry["value"])
+        if os.environ.get("FAKE_NATS_HANDOFF_AFTER_GET") == "1":
+            updated = json.loads(entry["value"])
+            updated["workspace"] = "toolchain"
+            updated["project_id"] = "proj-other-skills"
+            db["seq"] += 1
+            db["buckets"][bucket][key] = {"value": json.dumps(updated), "rev": db["seq"]}
+            save()
     sys.exit(0)
 
 if sub == "create":
@@ -458,16 +465,21 @@ class RepoRegistryTests(unittest.TestCase):
         p_noyes = self.run_cli(["remove", "wyrd-company/skills"])
         self.assertEqual(p_noyes.returncode, 2)
 
-        # Empty --expected-workspace must be rejected (exit 2) without deleting.
-        p_empty_ws = self.run_cli(["remove", "wyrd-company/skills", "--expected-workspace", "", "--yes"])
-        self.assertEqual(p_empty_ws.returncode, 2)
+        # Empty and whitespace-only --expected-workspace must be rejected (exit 2)
+        # before OpenBao/NATS credential acquisition and without deleting.
+        for bad_ws in ("", "   "):
+            p_empty_ws = self.run_cli(
+                ["remove", "wyrd-company/skills", "--expected-workspace", bad_ws, "--yes"],
+                extra_env={"FAKE_BAO_FAIL": "1"},
+            )
+            self.assertEqual(p_empty_ws.returncode, 2, f"bad_ws={bad_ws!r}: {p_empty_ws.stderr}")
         self.assertEqual(self.run_cli(["lookup", "wyrd-company/skills"]).returncode, 0)
 
         # --expected-workspace mismatch refuses removal with exit 4.
         p_mismatch = self.run_cli(["remove", "wyrd-company/skills", "--expected-workspace", "toolchain", "--yes"])
         self.assertEqual(p_mismatch.returncode, 4)
 
-        # Concurrent revision change between read and delete fails with exit 4 and preserves the entry.
+        # Concurrent revision change immediately before conditional publication fails with exit 4 and preserves the entry.
         p_race = self.run_cli(
             ["remove", "wyrd-company/skills", "--expected-workspace", "kaizen", "--yes"],
             extra_env={"FAKE_NATS_RACE_BUMP": "1"},
@@ -481,6 +493,33 @@ class RepoRegistryTests(unittest.TestCase):
         self.assertEqual(json.loads(p_ok.stdout)["status"], "removed")
 
         self.assertEqual(self.run_cli(["lookup", "wyrd-company/skills"]).returncode, 3)
+
+    def test_remove_handoff_eviction_after_get_reports_conflict_and_uses_single_read(self) -> None:
+        repo_path = self.root / "workspace/workspaces/skills"
+        repo_path.mkdir(parents=True)
+        self.assertEqual(
+            self.run_cli(["register", "wyrd-company/skills", "--path", str(repo_path), "--allow-tmp"]).returncode,
+            0,
+        )
+        self.nats_log.unlink()
+
+        # Simulate JetStream history=1 handoff right after the initial kv get returns:
+        # source revision is evicted and replaced by destination workspace "toolchain".
+        p_handoff = self.run_cli(
+            ["remove", "wyrd-company/skills", "--expected-workspace", "kaizen", "--yes"],
+            extra_env={"FAKE_NATS_HANDOFF_AFTER_GET": "1"},
+        )
+        self.assertEqual(p_handoff.returncode, 4, p_handoff.stderr)
+
+        # Verify only a single kv get was issued (no second --revision read) followed by conditional pub DEL.
+        log_entries = [json.loads(line) for line in self.nats_log.read_text(encoding="utf-8").splitlines()]
+        kv_gets = [e for e in log_entries if e["mode"] == "kv" and e["args"][:1] == ["get"]]
+        self.assertEqual(len(kv_gets), 1, f"expected single kv get, saw: {kv_gets}")
+
+        # Destination workspace registration must remain intact and readable.
+        p_lookup = self.run_cli(["lookup", "wyrd-company/skills", "--json"])
+        self.assertEqual(p_lookup.returncode, 0, p_lookup.stderr)
+        self.assertEqual(json.loads(p_lookup.stdout)["workspace"], "toolchain")
 
     def test_skips_temporary_checkout_paths_before_bao(self) -> None:
         # Without --allow-tmp, paths under TMPDIR skip BEFORE reading OpenBao credentials,
@@ -575,7 +614,7 @@ class RepoRegistryTests(unittest.TestCase):
         creds_path = Path(ready.read_text(encoding="utf-8").strip())
         self.assertTrue(creds_path.exists())
         proc.send_signal(signal.SIGTERM)
-        proc.wait(timeout=5)
+        proc.communicate(timeout=5)
         self.assertEqual(proc.returncode, 128 + signal.SIGTERM)
         self.assertFalse(creds_path.exists(), f"ephemeral creds file survived SIGTERM: {creds_path}")
         self.assertFalse(creds_path.parent.exists(), f"ephemeral creds dir survived SIGTERM: {creds_path.parent}")

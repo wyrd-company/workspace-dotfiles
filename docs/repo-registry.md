@@ -44,8 +44,8 @@ Exit codes: `0` success, `1` operational error, `2` usage or invalid input, `3` 
 Roll out the backing store and initial records before enabling mandatory lookup instructions across workspaces:
 
 1. Provision the `repo-registry` JetStream KV bucket and grant the `workspace` NATS user read/write permissions in `homelab` (`nats` role).
-2. Install `repo-registry` and seed existing workspaces by running `repo-registry sync` in each workspace, plus explicit `repo-registry register` calls for any managed repository outside `/workspace/<project>/<repo>`.
-3. Verify a representative `repo-registry lookup <owner>/<repo>` succeeds against the live bucket.
+2. Install `repo-registry` and run `repo-registry sync` in each workspace, then compare the synced entries against that workspace's full managed repository inventory and run explicit `repo-registry register` calls for every managed repository that `sync` skipped (including repositories outside `/workspace/<project>/<repo>` and ordinary Git checkouts inside `/workspace/<project>/<repo>` that do not use the bare `<repo>.git` layout).
+3. Verify with `repo-registry list` and representative `repo-registry lookup <owner>/<repo>` calls against the live bucket that every seeded workspace's managed repositories are present.
 4. Roll out the updated instructions and `toha/repo` hooks (`skills`, `workspace-dotfiles`, `workspace-ansible`, `workflows`).
 
 ## Verification

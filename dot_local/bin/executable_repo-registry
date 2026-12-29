@@ -288,13 +288,6 @@ class NatsKVClient:
                     rest = rest[1:]
                 body_text = "\n".join(rest)
 
-        if revision is not None:
-            raw_proc = self._run(["get", "--revision", str(revision), "--raw", self.bucket, key])
-            if raw_proc.returncode == 0 and raw_proc.stdout.strip():
-                body_text = raw_proc.stdout
-            elif self._is_not_found(raw_proc.stderr):
-                return None
-
         try:
             record = json.loads(body_text)
         except json.JSONDecodeError as exc:
@@ -909,6 +902,21 @@ Examples:
     return parser
 
 
+def validate_args(args: argparse.Namespace) -> None:
+    if args.command in ("lookup", "check", "register", "remove"):
+        normalize_repo(args.repo)
+    if args.command == "remove":
+        if args.expected_workspace is not None and not args.expected_workspace.strip():
+            raise RegistryError("--expected-workspace must not be empty.", EXIT_USAGE)
+    if args.command == "list" and args.owner:
+        owner_l = args.owner.strip().lower()
+        if not owner_l or not SEGMENT_RE.match(owner_l):
+            raise RegistryError(f"Invalid owner filter: {args.owner!r}", EXIT_USAGE)
+        host_l = (args.host or "github.com").strip().lower()
+        if not host_l or not SEGMENT_RE.match(host_l):
+            raise RegistryError(f"Invalid host filter: {args.host!r}", EXIT_USAGE)
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
@@ -935,6 +943,7 @@ def main(argv: list[str] | None = None) -> int:
             return EXIT_OK
 
     try:
+        validate_args(args)
         with NatsKVClient(server=server, bucket=bucket) as client:
             if args.command == "lookup":
                 return cmd_lookup(args, client)
