@@ -260,7 +260,7 @@ class NatsKVClient:
     @staticmethod
     def _is_not_found(stderr: str) -> bool:
         low = stderr.lower()
-        return "key not found" in low or "key was deleted" in low
+        return "key not found" in low or "key was deleted" in low or "no message found" in low
 
     @staticmethod
     def _is_exists_error(stderr: str) -> bool:
@@ -270,31 +270,47 @@ class NatsKVClient:
     def get(self, key: str) -> tuple[dict[str, Any], int | None] | None:
         if not key:
             raise RegistryError("Refusing to fetch an empty registry key.", EXIT_USAGE)
-        proc = self._run(["get", self.bucket, key])
-        if proc.returncode != 0:
-            if self._is_not_found(proc.stderr):
-                return None
-            raise RegistryError(f"Failed to read {key} from bucket {self.bucket}: {proc.stderr.strip() or proc.returncode}")
+        for _attempt in range(3):
+            proc = self._run(["get", self.bucket, key])
+            if proc.returncode != 0:
+                if self._is_not_found(proc.stderr):
+                    return None
+                raise RegistryError(
+                    f"Failed to read {key} from bucket {self.bucket}: {proc.stderr.strip() or proc.returncode}"
+                )
 
-        lines = proc.stdout.splitlines()
-        revision: int | None = None
-        body_text = proc.stdout
-        if lines:
-            m = REV_HEADER_RE.search(lines[0])
-            if m:
-                revision = int(m.group(1))
-                rest = lines[1:]
-                if rest and rest[0] == "":
-                    rest = rest[1:]
-                body_text = "\n".join(rest)
+            lines = proc.stdout.splitlines()
+            revision: int | None = None
+            if lines:
+                m = REV_HEADER_RE.search(lines[0])
+                if m:
+                    revision = int(m.group(1))
+            if revision is None:
+                raise RegistryError(f"Could not determine revision for key {key} in bucket {self.bucket}.")
 
-        try:
-            record = json.loads(body_text)
-        except json.JSONDecodeError as exc:
-            raise RegistryError(f"Invalid JSON stored for key {key} in bucket {self.bucket}: {exc}") from exc
-        if not isinstance(record, dict):
-            raise RegistryError(f"Stored record for key {key} is not a JSON object.")
-        return record, revision
+            raw_proc = self._run(["get", "--revision", str(revision), "--raw", self.bucket, key])
+            if raw_proc.returncode == 0:
+                try:
+                    record = json.loads(raw_proc.stdout)
+                except json.JSONDecodeError as exc:
+                    raise RegistryError(f"Invalid JSON stored for key {key} in bucket {self.bucket}: {exc}") from exc
+                if not isinstance(record, dict):
+                    raise RegistryError(f"Stored record for key {key} is not a JSON object.")
+                return record, revision
+
+            if self._is_not_found(raw_proc.stderr):
+                # Revision was evicted or deleted between the header read and the raw read; retry to read live state.
+                continue
+
+            raise RegistryError(
+                f"Failed to read {key} at revision {revision} from bucket {self.bucket}: "
+                f"{raw_proc.stderr.strip() or raw_proc.returncode}"
+            )
+
+        raise RegistryError(
+            f"Concurrent modification while reading {key} from bucket {self.bucket}; rerun to retry.",
+            EXIT_CONFLICT,
+        )
 
     def create(self, key: str, record: dict[str, Any]) -> bool:
         if not key:

@@ -44,8 +44,8 @@ Exit codes: `0` success, `1` operational error, `2` usage or invalid input, `3` 
 Roll out the backing store and initial records before enabling mandatory lookup instructions across workspaces:
 
 1. Provision the `repo-registry` JetStream KV bucket and grant the `workspace` NATS user read/write permissions in `homelab` (`nats` role).
-2. Install `repo-registry` and run `repo-registry sync` in each workspace, then compare the synced entries against that workspace's full managed repository inventory and run explicit `repo-registry register` calls for every managed repository that `sync` skipped (including repositories outside `/workspace/<project>/<repo>` and ordinary Git checkouts inside `/workspace/<project>/<repo>` that do not use the bare `<repo>.git` layout).
-3. Verify with `repo-registry list` and representative `repo-registry lookup <owner>/<repo>` calls against the live bucket that every seeded workspace's managed repositories are present.
+2. Install `repo-registry` and run `repo-registry sync` in each workspace, then compare the synced entries against that workspace's owning repository folders (excluding shared local checkouts intentionally kept per-workspace or per-project on separate branches, such as `/workflows/local`, per-project `tasks/` and `memory/` checkouts, and `/skills` or `.skills` overlays) and run explicit `repo-registry register` calls for any owning repository folder that `sync` skipped (for example, one outside `/workspace/<project>/<repo>` or an ordinary Git checkout that does not use the bare `<repo>.git` layout).
+3. Verify with `repo-registry list` and representative `repo-registry lookup <owner>/<repo>` calls against the live bucket that every seeded workspace's owning repository folders are present and that shared local checkouts (`tasks/`, `memory/`, `/workflows/local`) were not registered over their owning repositories.
 4. Roll out the updated instructions and `toha/repo` hooks (`skills`, `workspace-dotfiles`, `workspace-ansible`, `workflows`).
 
 ## Verification

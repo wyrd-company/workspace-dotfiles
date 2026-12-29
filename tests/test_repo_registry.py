@@ -141,13 +141,22 @@ if sub == "get":
     else:
         print(f"{bucket} > {key} revision: {entry['rev']} created @ 2026-12-29 00:00:00")
         print()
-        print(entry["value"])
-        if os.environ.get("FAKE_NATS_HANDOFF_AFTER_GET") == "1":
+        val = entry["value"]
+        if len(val) > 120:
+            print(f"Showing first 120 bytes of {len(val)}, use --raw for full data")
+            print()
+            print(val[:120])
+        else:
+            print(val)
+        handoff_mode = os.environ.get("FAKE_NATS_HANDOFF_AFTER_GET", "")
+        if handoff_mode == "every" or (handoff_mode == "1" and not db.get("handoff_done")):
             updated = json.loads(entry["value"])
             updated["workspace"] = "toolchain"
             updated["project_id"] = "proj-other-skills"
             db["seq"] += 1
             db["buckets"][bucket][key] = {"value": json.dumps(updated), "rev": db["seq"]}
+            if handoff_mode == "1":
+                db["handoff_done"] = True
             save()
     sys.exit(0)
 
@@ -494,7 +503,7 @@ class RepoRegistryTests(unittest.TestCase):
 
         self.assertEqual(self.run_cli(["lookup", "wyrd-company/skills"]).returncode, 3)
 
-    def test_remove_handoff_eviction_after_get_reports_conflict_and_uses_single_read(self) -> None:
+    def test_remove_handoff_eviction_after_get_reports_conflict_and_preserves_owner(self) -> None:
         repo_path = self.root / "workspace/workspaces/skills"
         repo_path.mkdir(parents=True)
         self.assertEqual(
@@ -505,21 +514,28 @@ class RepoRegistryTests(unittest.TestCase):
 
         # Simulate JetStream history=1 handoff right after the initial kv get returns:
         # source revision is evicted and replaced by destination workspace "toolchain".
+        # Retry must fetch the new revision via --raw and return exit 4 (conflict), not exit 3.
         p_handoff = self.run_cli(
             ["remove", "wyrd-company/skills", "--expected-workspace", "kaizen", "--yes"],
             extra_env={"FAKE_NATS_HANDOFF_AFTER_GET": "1"},
         )
         self.assertEqual(p_handoff.returncode, 4, p_handoff.stderr)
 
-        # Verify only a single kv get was issued (no second --revision read) followed by conditional pub DEL.
-        log_entries = [json.loads(line) for line in self.nats_log.read_text(encoding="utf-8").splitlines()]
-        kv_gets = [e for e in log_entries if e["mode"] == "kv" and e["args"][:1] == ["get"]]
-        self.assertEqual(len(kv_gets), 1, f"expected single kv get, saw: {kv_gets}")
-
-        # Destination workspace registration must remain intact and readable.
+        # Destination workspace registration (>120 bytes) must remain intact and readable.
         p_lookup = self.run_cli(["lookup", "wyrd-company/skills", "--json"])
         self.assertEqual(p_lookup.returncode, 0, p_lookup.stderr)
+        self.assertGreater(len(p_lookup.stdout), 120)
         self.assertEqual(json.loads(p_lookup.stdout)["workspace"], "toolchain")
+
+        # Even if concurrent overwrites evict every retry attempt, remove must report exit 4 (conflict), not exit 3.
+        p_every = self.run_cli(
+            ["remove", "wyrd-company/skills", "--expected-workspace", "toolchain", "--yes"],
+            extra_env={"FAKE_NATS_HANDOFF_AFTER_GET": "every"},
+        )
+        self.assertEqual(p_every.returncode, 4, p_every.stderr)
+        p_lookup2 = self.run_cli(["lookup", "wyrd-company/skills", "--json"])
+        self.assertEqual(p_lookup2.returncode, 0, p_lookup2.stderr)
+        self.assertEqual(json.loads(p_lookup2.stdout)["workspace"], "toolchain")
 
     def test_skips_temporary_checkout_paths_before_bao(self) -> None:
         # Without --allow-tmp, paths under TMPDIR skip BEFORE reading OpenBao credentials,
