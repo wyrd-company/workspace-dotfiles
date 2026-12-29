@@ -384,6 +384,11 @@ tools:
     files:
       - .local/bin/pushover
 
+  - name: repo-registry
+    description: look up, check, register, and remove repository-to-workspace mappings in NATS JetStream KV
+    files:
+      - .local/bin/repo-registry
+
   - name: workspace-service
     description: run long-lived servers and hosted sites under the workspace user-services supervisor, outside T3 Code threads
     files:

@@ -1,0 +1,48 @@
+# Repo registry
+
+`repo-registry` maps each canonical Git repository to the workspace, T3 Code environment, and T3 project that owns its repository folder, stored in the shared NATS JetStream KV bucket `repo-registry`.
+
+## Configuration and credentials
+
+- **NATS server:** `--server`, then `REPO_REGISTRY_NATS_URL`, then `nats_url` in `/etc/workspace/config.yml` (overridable with `WYRD_WORKSPACE_CONFIG`), defaulting to `nats://nats.internal:4222`.
+- **Bucket:** `--bucket`, then `REPO_REGISTRY_BUCKET`, defaulting to `repo-registry`.
+- **Credentials:** read at runtime from OpenBao through Wyrwood at `kv/homelab/nats/workspace`, field `creds` (overridable with `REPO_REGISTRY_VAULT_PATH`, `REPO_REGISTRY_VAULT_FIELD`, or `REPO_REGISTRY_NATS_CREDS` for testing), written to an ephemeral `0600` file inside a `0700` temporary directory and deleted on exit.
+
+## Keys and record schema
+
+Repository specifiers (`owner/repo`, `host/owner/repo`, SSH, or HTTPS Git remote URLs) normalize to lowercase `<host>/<owner>/<repo>`. Because NATS KV keys use `.` as a token delimiter and disallow leading `.` or `..`, dots inside each segment are encoded as `=` (for example, `github.com/wyrd-company/rig.wyrd.team` becomes `github=com.wyrd-company.rig=wyrd=team`, and `github.com/wyrd-company/.github` becomes `github=com.wyrd-company.=github`).
+
+Each key holds a JSON object:
+
+```json
+{
+  "version": 1,
+  "repo": "github.com/wyrd-company/skills",
+  "workspace": "kaizen",
+  "environment_domain": "kaizen.wyrd.internal",
+  "environment_id": "f7de2f16-05f1-4ff9-9b34-509702467274",
+  "project_id": "5e743e56-8bde-411f-b4f7-55c4a8ee3af2",
+  "project_title": "skills",
+  "workspace_root": "/workspace/workspaces/skills",
+  "updated_at": "2026-12-29T03:50:00Z"
+}
+```
+
+## Commands and exit codes
+
+- `repo-registry lookup <repo> [--json]` — Look up the owning workspace, environment, and T3 project.
+- `repo-registry check <repo> [--path <dir>] [--json]` — Fail with exit code `4` if another workspace or path already owns `<repo>`; exits `0` when unclaimed or already owned at the same path. Skips temporary checkouts under `$TMPDIR` unless `--allow-tmp` is passed, and skips cleanly when `REPO_REGISTRY_SKIP=1` is set (used during workspace migration preparation before cutover).
+- `repo-registry register <repo> [--path <dir>] [--replace] [--json]` — Auto-discovers workspace metadata from `/etc/workspace/config.yml`, `t3c server info --json`, and `t3c project list --json`, creates atomically via `nats kv create`, updates idempotently via compare-and-swap when already owned at the same path, and refuses cross-workspace overwrites unless `--replace` is passed (for migrations). Skips cleanly when `REPO_REGISTRY_SKIP=1` is set.
+- `repo-registry remove <repo> [--expected-workspace <slug>] [--yes] [--json]` — Remove a registration when a repository folder is deleted without replacement. Refuses to remove an entry owned by a different workspace when `--expected-workspace` is set.
+- `repo-registry list [--owner <owner>] [--workspace <slug>] [--json]` — List registered repositories.
+- `repo-registry sync [--workspace-dir /workspace] [--dry-run] [--replace] [--json]` — Scan `/workspace/*/*` for Toha bare-clone repository folders and register each active one.
+
+Exit codes: `0` success, `1` operational error, `2` usage or invalid input, `3` not found, `4` ownership conflict.
+
+## Verification
+
+Run the isolated unit suite (no live NATS or OpenBao access needed):
+
+```bash
+python3 -m unittest tests/test_repo_registry.py -v
+```

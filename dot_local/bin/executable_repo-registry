@@ -1,0 +1,875 @@
+#!/usr/bin/env python3
+"""repo-registry: map canonical Git repositories to their owning workspace and T3 project in NATS JetStream KV."""
+
+from __future__ import annotations
+
+import argparse
+import datetime as dt
+import json
+import os
+import re
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+from typing import Any
+
+VERSION = "1.0.0"
+
+EXIT_OK = 0
+EXIT_ERROR = 1
+EXIT_USAGE = 2
+EXIT_NOT_FOUND = 3
+EXIT_CONFLICT = 4
+
+DEFAULT_WORKSPACE_CONFIG = "/etc/workspace/config.yml"
+DEFAULT_NATS_URL = "nats://nats.internal:4222"
+DEFAULT_BUCKET = "repo-registry"
+DEFAULT_VAULT_PATH = "kv/homelab/nats/workspace"
+DEFAULT_VAULT_FIELD = "creds"
+
+SEGMENT_RE = re.compile(r"^[a-z0-9._-]+$")
+REV_HEADER_RE = re.compile(r"\brevision:\s*(\d+)\b")
+
+
+class RegistryError(Exception):
+    def __init__(self, message: str, exit_code: int = EXIT_ERROR) -> None:
+        super().__init__(message)
+        self.exit_code = exit_code
+
+
+def load_workspace_config(path: str | None = None) -> dict[str, str]:
+    cfg_path = Path(path or os.environ.get("WYRD_WORKSPACE_CONFIG", DEFAULT_WORKSPACE_CONFIG))
+    if not cfg_path.is_file():
+        return {}
+    result: dict[str, str] = {}
+    for raw in cfg_path.read_text(encoding="utf-8", errors="replace").splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#") or ":" not in line:
+            continue
+        key, value = line.split(":", 1)
+        key = key.strip()
+        if not re.match(r"^[A-Za-z0-9_-]+$", key):
+            continue
+        value = value.strip()
+        if value.startswith(('"', "'")) and len(value) >= 2 and value[-1] == value[0]:
+            value = value[1:-1]
+        elif " #" in value:
+            value = value.split(" #", 1)[0].strip()
+        result[key] = value
+    return result
+
+
+def normalize_repo(raw: str) -> tuple[str, str, str]:
+    text = raw.strip()
+    if not text or any(ch.isspace() for ch in text):
+        raise RegistryError(f"Invalid repository specifier {raw!r}: whitespace is not allowed.", EXIT_USAGE)
+
+    host = "github.com"
+    path_part = ""
+
+    ssh_scp = re.match(r"^(?:[^@/\s]+@)?([A-Za-z0-9.-]+):(.+)$", text)
+    url_match = re.match(r"^(?:https?|ssh)://(?:[^@/\s]+@)?([^/\s]+)/(.+)$", text, re.IGNORECASE)
+    if url_match:
+        host = url_match.group(1)
+        path_part = url_match.group(2)
+    elif ssh_scp and "://" not in text:
+        host = ssh_scp.group(1)
+        path_part = ssh_scp.group(2)
+    else:
+        parts = [p for p in text.strip("/").split("/") if p]
+        if len(parts) == 2:
+            path_part = f"{parts[0]}/{parts[1]}"
+        elif len(parts) == 3:
+            host = parts[0]
+            path_part = f"{parts[1]}/{parts[2]}"
+        else:
+            raise RegistryError(
+                f"Invalid repository specifier {raw!r}: expected owner/repo, host/owner/repo, or a Git remote URL.",
+                EXIT_USAGE,
+            )
+
+    if ":" in host:
+        host = host.split(":", 1)[0]
+
+    path_part = path_part.strip("/")
+    if path_part.lower().endswith(".git"):
+        path_part = path_part[:-4]
+    parts = path_part.split("/")
+    if len(parts) != 2:
+        raise RegistryError(
+            f"Invalid repository specifier {raw!r}: expected exactly <owner>/<repo>.",
+            EXIT_USAGE,
+        )
+
+    host_l = host.lower()
+    owner_l = parts[0].lower()
+    repo_l = parts[1].lower()
+
+    for label, seg in (("host", host_l), ("owner", owner_l), ("repo", repo_l)):
+        if not seg or not SEGMENT_RE.match(seg) or seg in (".", "..") or ".." in seg:
+            raise RegistryError(
+                f"Invalid {label} segment {seg!r} in repository specifier {raw!r}.",
+                EXIT_USAGE,
+            )
+
+    return host_l, owner_l, repo_l
+
+
+def canonical_repo(host: str, owner: str, repo: str) -> str:
+    return f"{host}/{owner}/{repo}"
+
+
+def encode_segment(segment: str) -> str:
+    return segment.replace(".", "=")
+
+
+def decode_segment(segment: str) -> str:
+    return segment.replace("=", ".")
+
+
+def repo_to_key(host: str, owner: str, repo: str) -> str:
+    return f"{encode_segment(host)}.{encode_segment(owner)}.{encode_segment(repo)}"
+
+
+def key_to_canonical(key: str) -> str | None:
+    parts = key.split(".")
+    if len(parts) != 3:
+        return None
+    return canonical_repo(*(decode_segment(p) for p in parts))
+
+
+def is_temp_checkout(path: Path) -> bool:
+    tmp_root = Path(os.path.realpath(os.environ.get("TMPDIR", "/tmp")))
+    resolved = Path(os.path.realpath(str(path)))
+    try:
+        resolved.relative_to(tmp_root)
+        return True
+    except ValueError:
+        return False
+
+
+class NatsKVClient:
+    def __init__(self, server: str, bucket: str) -> None:
+        self.server = server
+        self.bucket = bucket
+        self.nats_bin = os.environ.get("REPO_REGISTRY_NATS_BIN", "nats")
+        self.bao_bin = os.environ.get("REPO_REGISTRY_BAO_BIN", "bao")
+        self.creds_override = os.environ.get("REPO_REGISTRY_NATS_CREDS", "").strip()
+        self.vault_path = os.environ.get("REPO_REGISTRY_VAULT_PATH", DEFAULT_VAULT_PATH)
+        self.vault_field = os.environ.get("REPO_REGISTRY_VAULT_FIELD", DEFAULT_VAULT_FIELD)
+        self._tmpdir: tempfile.TemporaryDirectory[str] | None = None
+        self._creds_file: str | None = None
+
+    def __enter__(self) -> "NatsKVClient":
+        if self.creds_override:
+            if not os.path.isfile(self.creds_override):
+                raise RegistryError(f"NATS credentials file not found: {self.creds_override}")
+            self._creds_file = self.creds_override
+            return self
+
+        try:
+            proc = subprocess.run(
+                [self.bao_bin, "kv", "get", f"-field={self.vault_field}", self.vault_path],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+        except FileNotFoundError as exc:
+            raise RegistryError(f"Required command not found: {self.bao_bin}") from exc
+
+        if proc.returncode != 0 or not proc.stdout.strip():
+            err = proc.stderr.strip() or f"exit status {proc.returncode}"
+            raise RegistryError(
+                f"Failed to read NATS credentials from OpenBao ({self.vault_path}, field {self.vault_field}): {err}"
+            )
+
+        self._tmpdir = tempfile.TemporaryDirectory(prefix="repo-registry-")
+        os.chmod(self._tmpdir.name, 0o700)
+        creds_path = Path(self._tmpdir.name) / "nats.creds"
+        fd = os.open(creds_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        try:
+            os.write(fd, proc.stdout.encode("utf-8"))
+        finally:
+            os.close(fd)
+        self._creds_file = str(creds_path)
+        return self
+
+    def __exit__(self, exc_type: Any, exc: Any, tb: Any) -> None:
+        if self._tmpdir is not None:
+            self._tmpdir.cleanup()
+            self._tmpdir = None
+        self._creds_file = None
+
+    def _run(self, kv_args: list[str], stdin_data: str | None = None) -> subprocess.CompletedProcess[str]:
+        assert self._creds_file is not None
+        cmd = [self.nats_bin, "-s", self.server, "--creds", self._creds_file, "kv", *kv_args]
+        try:
+            return subprocess.run(cmd, input=stdin_data, capture_output=True, text=True, check=False)
+        except FileNotFoundError as exc:
+            raise RegistryError(f"Required command not found: {self.nats_bin}") from exc
+
+    @staticmethod
+    def _is_not_found(stderr: str) -> bool:
+        low = stderr.lower()
+        return "key not found" in low or "key was deleted" in low
+
+    @staticmethod
+    def _is_exists_error(stderr: str) -> bool:
+        low = stderr.lower()
+        return "wrong last sequence" in low or "already exists" in low or "key exists" in low
+
+    def get(self, key: str) -> tuple[dict[str, Any], int | None] | None:
+        if not key:
+            raise RegistryError("Refusing to fetch an empty registry key.", EXIT_USAGE)
+        proc = self._run(["get", self.bucket, key])
+        if proc.returncode != 0:
+            if self._is_not_found(proc.stderr):
+                return None
+            raise RegistryError(f"Failed to read {key} from bucket {self.bucket}: {proc.stderr.strip() or proc.returncode}")
+
+        lines = proc.stdout.splitlines()
+        revision: int | None = None
+        body_text = proc.stdout
+        if lines:
+            m = REV_HEADER_RE.search(lines[0])
+            if m:
+                revision = int(m.group(1))
+                rest = lines[1:]
+                if rest and rest[0] == "":
+                    rest = rest[1:]
+                body_text = "\n".join(rest)
+
+        raw_proc = self._run(["get", "--raw", self.bucket, key])
+        if raw_proc.returncode == 0 and raw_proc.stdout.strip():
+            body_text = raw_proc.stdout
+
+        try:
+            record = json.loads(body_text)
+        except json.JSONDecodeError as exc:
+            raise RegistryError(f"Invalid JSON stored for key {key} in bucket {self.bucket}: {exc}") from exc
+        if not isinstance(record, dict):
+            raise RegistryError(f"Stored record for key {key} is not a JSON object.")
+        return record, revision
+
+    def create(self, key: str, record: dict[str, Any]) -> bool:
+        if not key:
+            raise RegistryError("Refusing to create an empty registry key.", EXIT_USAGE)
+        payload = json.dumps(record, sort_keys=True, separators=(",", ":"))
+        proc = self._run(["create", self.bucket, key, payload])
+        if proc.returncode == 0:
+            return True
+        if self._is_exists_error(proc.stderr):
+            return False
+        raise RegistryError(f"Failed to create {key} in bucket {self.bucket}: {proc.stderr.strip() or proc.returncode}")
+
+    def update(self, key: str, record: dict[str, Any], revision: int) -> None:
+        if not key:
+            raise RegistryError("Refusing to update an empty registry key.", EXIT_USAGE)
+        payload = json.dumps(record, sort_keys=True, separators=(",", ":"))
+        proc = self._run(["update", self.bucket, key, payload, str(revision)])
+        if proc.returncode != 0:
+            if self._is_exists_error(proc.stderr):
+                raise RegistryError(
+                    f"Concurrent modification on {key} (expected revision {revision}); rerun to retry.",
+                    EXIT_CONFLICT,
+                )
+            raise RegistryError(f"Failed to update {key} in bucket {self.bucket}: {proc.stderr.strip() or proc.returncode}")
+
+    def delete(self, key: str) -> None:
+        if not key or not key.strip():
+            raise RegistryError("Refusing to delete an empty key (that would delete the whole bucket).", EXIT_USAGE)
+        proc = self._run(["del", "--force", self.bucket, key])
+        if proc.returncode != 0:
+            if self._is_not_found(proc.stderr):
+                raise RegistryError(f"Repository key {key} is not registered.", EXIT_NOT_FOUND)
+            raise RegistryError(f"Failed to delete {key} from bucket {self.bucket}: {proc.stderr.strip() or proc.returncode}")
+
+    def list_keys(self, filter_expr: str | None = None) -> list[str]:
+        args = ["ls", self.bucket]
+        if filter_expr:
+            args.append(filter_expr)
+        proc = self._run(args)
+        if proc.returncode != 0:
+            if self._is_not_found(proc.stderr):
+                return []
+            raise RegistryError(f"Failed to list keys in bucket {self.bucket}: {proc.stderr.strip() or proc.returncode}")
+        keys: list[str] = []
+        for raw in proc.stdout.splitlines():
+            line = raw.strip()
+            if not line or line.lower().startswith("no keys"):
+                continue
+            keys.append(line)
+        return sorted(keys)
+
+
+def run_t3c_json(args: list[str]) -> Any:
+    t3c_bin = os.environ.get("REPO_REGISTRY_T3C_BIN", "t3c")
+    try:
+        proc = subprocess.run([t3c_bin, *args, "--json"], capture_output=True, text=True, check=False)
+    except FileNotFoundError as exc:
+        raise RegistryError(f"Required command not found: {t3c_bin}") from exc
+    if proc.returncode != 0:
+        raise RegistryError(f"{t3c_bin} {' '.join(args)} failed: {proc.stderr.strip() or proc.stdout.strip()}")
+    try:
+        parsed = json.loads(proc.stdout)
+    except json.JSONDecodeError as exc:
+        raise RegistryError(f"Failed to parse JSON from {t3c_bin} {' '.join(args)}: {exc}") from exc
+    return parsed.get("data")
+
+
+def discover_local_environment() -> tuple[str | None, str | None]:
+    try:
+        data = run_t3c_json(["server", "info"])
+    except RegistryError:
+        return None, None
+    env = data.get("environment") if isinstance(data, dict) else None
+    if not isinstance(env, dict):
+        return None, None
+    return env.get("environmentId"), env.get("label")
+
+
+def discover_local_projects() -> list[dict[str, Any]]:
+    data = run_t3c_json(["project", "list"])
+    if not isinstance(data, list):
+        return []
+    return [p for p in data if isinstance(p, dict)]
+
+
+def find_local_project(projects: list[dict[str, Any]], workspace_root: str) -> dict[str, Any] | None:
+    target = os.path.realpath(workspace_root)
+    for proj in projects:
+        if proj.get("archivedAt") or proj.get("deletedAt"):
+            continue
+        root = proj.get("workspaceRoot")
+        if isinstance(root, str) and os.path.realpath(root) == target:
+            return proj
+    return None
+
+
+def same_owner(existing: dict[str, Any], workspace: str, environment_id: str | None, workspace_root: str | None) -> bool:
+    same_env = False
+    if environment_id and existing.get("environment_id"):
+        same_env = existing.get("environment_id") == environment_id
+    elif workspace and existing.get("workspace"):
+        same_env = existing.get("workspace") == workspace
+    if not same_env:
+        return False
+    if workspace_root is None:
+        return True
+    existing_root = existing.get("workspace_root")
+    return isinstance(existing_root, str) and os.path.realpath(existing_root) == os.path.realpath(workspace_root)
+
+
+def format_record_human(record: dict[str, Any], revision: int | None = None) -> str:
+    lines = [
+        f"repo:               {record.get('repo', '')}",
+        f"workspace:          {record.get('workspace', '')}",
+        f"environment_domain: {record.get('environment_domain', '')}",
+        f"environment_id:     {record.get('environment_id', '')}",
+        f"project_id:         {record.get('project_id', '')}",
+        f"project_title:      {record.get('project_title', '')}",
+        f"workspace_root:     {record.get('workspace_root', '')}",
+        f"updated_at:         {record.get('updated_at', '')}",
+    ]
+    if revision is not None:
+        lines.append(f"revision:           {revision}")
+    return "\n".join(lines)
+
+
+def format_owner_brief(record: dict[str, Any]) -> str:
+    ws = record.get("workspace") or "unknown-workspace"
+    domain = record.get("environment_domain") or record.get("environment_id") or "unknown-environment"
+    title = record.get("project_title") or record.get("project_id") or "unknown-project"
+    root = record.get("workspace_root") or "unknown-path"
+    return f"workspace '{ws}' ({domain}), T3 project '{title}' ({record.get('project_id', '')}) at {root}"
+
+
+def resolve_local_metadata(
+    cfg: dict[str, str],
+    workspace_arg: str | None,
+    domain_arg: str | None,
+    env_id_arg: str | None,
+    path_arg: str | None,
+    project_id_arg: str | None,
+    project_title_arg: str | None,
+    cached_env: tuple[str | None, str | None] | None = None,
+    cached_projects: list[dict[str, Any]] | None = None,
+) -> dict[str, str]:
+    workspace_root = os.path.realpath(path_arg or os.getcwd())
+    workspace = workspace_arg or cfg.get("workspace", "")
+    env_domain = domain_arg or cfg.get("domain_name", "")
+    env_id = env_id_arg or ""
+
+    if not env_id or not env_domain:
+        d_env_id, d_label = cached_env if cached_env is not None else discover_local_environment()
+        if not env_id and d_env_id:
+            env_id = d_env_id
+        if not env_domain and d_label:
+            env_domain = d_label
+
+    project_id = project_id_arg or ""
+    project_title = project_title_arg or ""
+    if not project_id or not project_title:
+        projects = cached_projects if cached_projects is not None else discover_local_projects()
+        proj = find_local_project(projects, workspace_root)
+        if proj:
+            if not project_id:
+                project_id = str(proj.get("id") or "")
+            if not project_title:
+                project_title = str(proj.get("title") or "")
+
+    missing = [
+        name
+        for name, val in (
+            ("workspace", workspace),
+            ("environment_domain", env_domain),
+            ("environment_id", env_id),
+            ("project_id", project_id),
+            ("project_title", project_title),
+        )
+        if not val
+    ]
+    if missing:
+        raise RegistryError(
+            f"Missing required metadata ({', '.join(missing)}) for {workspace_root}. "
+            "Ensure ensure-t3-project has registered the folder or pass explicit flags."
+        )
+
+    return {
+        "workspace": workspace,
+        "environment_domain": env_domain,
+        "environment_id": env_id,
+        "project_id": project_id,
+        "project_title": project_title,
+        "workspace_root": workspace_root,
+    }
+
+
+def cmd_lookup(args: argparse.Namespace, client: NatsKVClient) -> int:
+    host, owner, repo = normalize_repo(args.repo)
+    key = repo_to_key(host, owner, repo)
+    found = client.get(key)
+    if found is None:
+        if args.json:
+            print(json.dumps({"found": False, "repo": canonical_repo(host, owner, repo), "key": key}))
+        else:
+            print(f"repo-registry: {canonical_repo(host, owner, repo)} is not registered.", file=sys.stderr)
+        return EXIT_NOT_FOUND
+    record, rev = found
+    if args.json:
+        out = dict(record)
+        out["key"] = key
+        if rev is not None:
+            out["revision"] = rev
+        print(json.dumps(out))
+    else:
+        print(format_record_human(record, rev))
+    return EXIT_OK
+
+
+def cmd_check(args: argparse.Namespace, client: NatsKVClient, cfg: dict[str, str]) -> int:
+    if os.environ.get("REPO_REGISTRY_SKIP") == "1":
+        print("repo-registry: skipping conflict check (REPO_REGISTRY_SKIP=1)", file=sys.stderr)
+        if args.json:
+            print(json.dumps({"status": "skipped_env"}))
+        return EXIT_OK
+    if args.path and not args.allow_tmp and is_temp_checkout(Path(args.path)):
+        print(f"repo-registry: skipping conflict check for temporary checkout {args.path}", file=sys.stderr)
+        if args.json:
+            print(json.dumps({"status": "skipped_tmp", "path": args.path}))
+        return EXIT_OK
+
+    host, owner, repo = normalize_repo(args.repo)
+    canon = canonical_repo(host, owner, repo)
+    key = repo_to_key(host, owner, repo)
+    found = client.get(key)
+    if found is None:
+        if args.json:
+            print(json.dumps({"status": "available", "repo": canon, "key": key}))
+        else:
+            print(f"{canon}: available")
+        return EXIT_OK
+
+    record, rev = found
+    workspace = args.workspace or cfg.get("workspace", "")
+    env_id = args.environment_id
+    if not env_id:
+        env_id, _ = discover_local_environment()
+    ws_root = os.path.realpath(args.path) if args.path else None
+
+    if same_owner(record, workspace, env_id, ws_root):
+        if args.json:
+            out = {"status": "owned_here", "repo": canon, "key": key, "record": record}
+            if rev is not None:
+                out["revision"] = rev
+            print(json.dumps(out))
+        else:
+            print(f"{canon}: already registered here ({format_owner_brief(record)})")
+        return EXIT_OK
+
+    if args.json:
+        out = {"status": "conflict", "repo": canon, "key": key, "record": record}
+        if rev is not None:
+            out["revision"] = rev
+        print(json.dumps(out))
+    print(
+        f"repo-registry: conflict — {canon} is already registered in {format_owner_brief(record)}. "
+        "Open a top-level thread in that workspace and T3 project instead of cloning it here.",
+        file=sys.stderr,
+    )
+    return EXIT_CONFLICT
+
+
+def do_register_one(
+    client: NatsKVClient,
+    canon: str,
+    key: str,
+    meta: dict[str, str],
+    replace: bool,
+) -> tuple[str, dict[str, Any]]:
+    now = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    record: dict[str, Any] = {
+        "version": 1,
+        "repo": canon,
+        "workspace": meta["workspace"],
+        "environment_domain": meta["environment_domain"],
+        "environment_id": meta["environment_id"],
+        "project_id": meta["project_id"],
+        "project_title": meta["project_title"],
+        "workspace_root": meta["workspace_root"],
+        "updated_at": now,
+    }
+
+    if not replace:
+        if client.create(key, record):
+            return "created", record
+        existing_pair = client.get(key)
+        if existing_pair is None:
+            if client.create(key, record):
+                return "created", record
+            raise RegistryError(f"Concurrent modification while registering {canon}; rerun to retry.", EXIT_CONFLICT)
+        existing, rev = existing_pair
+        if not same_owner(existing, meta["workspace"], meta["environment_id"], meta["workspace_root"]):
+            raise RegistryError(
+                f"Conflict: {canon} is already registered in {format_owner_brief(existing)}. "
+                "Use --replace only during an intentional workspace migration.",
+                EXIT_CONFLICT,
+            )
+        if rev is None:
+            raise RegistryError(f"Could not determine revision for existing entry {key}.")
+        client.update(key, record, rev)
+        return "updated", record
+
+    existing_pair = client.get(key)
+    if existing_pair is None:
+        if client.create(key, record):
+            return "created", record
+        raise RegistryError(f"Concurrent creation on {canon} during --replace; rerun to retry.", EXIT_CONFLICT)
+    _, rev = existing_pair
+    if rev is None:
+        raise RegistryError(f"Could not determine revision for existing entry {key}.")
+    client.update(key, record, rev)
+    return "replaced", record
+
+
+def cmd_register(args: argparse.Namespace, client: NatsKVClient, cfg: dict[str, str]) -> int:
+    if os.environ.get("REPO_REGISTRY_SKIP") == "1":
+        print("repo-registry: skipping registration (REPO_REGISTRY_SKIP=1)", file=sys.stderr)
+        if args.json:
+            print(json.dumps({"status": "skipped_env"}))
+        return EXIT_OK
+    target_path = Path(args.path or os.getcwd())
+    if not args.allow_tmp and is_temp_checkout(target_path):
+        print(f"repo-registry: skipping registration for temporary checkout {target_path}", file=sys.stderr)
+        if args.json:
+            print(json.dumps({"status": "skipped_tmp", "path": str(target_path)}))
+        return EXIT_OK
+
+    host, owner, repo = normalize_repo(args.repo)
+    canon = canonical_repo(host, owner, repo)
+    key = repo_to_key(host, owner, repo)
+    meta = resolve_local_metadata(
+        cfg=cfg,
+        workspace_arg=args.workspace,
+        domain_arg=args.environment_domain,
+        env_id_arg=args.environment_id,
+        path_arg=str(target_path),
+        project_id_arg=args.project_id,
+        project_title_arg=args.project_title,
+    )
+    action, record = do_register_one(client, canon, key, meta, replace=args.replace)
+    if args.json:
+        print(json.dumps({"status": action, "key": key, "record": record}))
+    else:
+        print(f"{action}: {canon} -> {format_owner_brief(record)}")
+    return EXIT_OK
+
+
+def cmd_remove(args: argparse.Namespace, client: NatsKVClient) -> int:
+    host, owner, repo = normalize_repo(args.repo)
+    canon = canonical_repo(host, owner, repo)
+    key = repo_to_key(host, owner, repo)
+    found = client.get(key)
+    if found is None:
+        if args.json:
+            print(json.dumps({"status": "not_found", "repo": canon, "key": key}))
+        else:
+            print(f"repo-registry: {canon} is not registered.", file=sys.stderr)
+        return EXIT_NOT_FOUND
+    record, _ = found
+
+    if args.expected_workspace and record.get("workspace") != args.expected_workspace:
+        print(
+            f"repo-registry: refusing to remove {canon} — registered in {format_owner_brief(record)}, "
+            f"not workspace '{args.expected_workspace}'.",
+            file=sys.stderr,
+        )
+        return EXIT_CONFLICT
+
+    if not args.yes:
+        if not sys.stdin.isatty():
+            raise RegistryError(
+                f"Removing {canon} requires --yes when stdin is not a terminal.",
+                EXIT_USAGE,
+            )
+        answer = input(f"Remove registry entry for {canon} ({format_owner_brief(record)})? [y/N] ").strip().lower()
+        if answer not in ("y", "yes"):
+            print("repo-registry: aborted.", file=sys.stderr)
+            return EXIT_ERROR
+
+    client.delete(key)
+    if args.json:
+        print(json.dumps({"status": "removed", "repo": canon, "key": key, "previous": record}))
+    else:
+        print(f"removed: {canon} (was in {format_owner_brief(record)})")
+    return EXIT_OK
+
+
+def cmd_list(args: argparse.Namespace, client: NatsKVClient) -> int:
+    filter_expr: str | None = None
+    if args.owner:
+        owner_l = args.owner.strip().lower()
+        if not owner_l or not SEGMENT_RE.match(owner_l):
+            raise RegistryError(f"Invalid owner filter: {args.owner!r}", EXIT_USAGE)
+        host_l = (args.host or "github.com").strip().lower()
+        if not host_l or not SEGMENT_RE.match(host_l):
+            raise RegistryError(f"Invalid host filter: {args.host!r}", EXIT_USAGE)
+        filter_expr = f"{encode_segment(host_l)}.{encode_segment(owner_l)}.*"
+
+    keys = client.list_keys(filter_expr)
+    entries: list[dict[str, Any]] = []
+    for key in keys:
+        found = client.get(key)
+        if found is None:
+            continue
+        record, rev = found
+        if args.workspace and record.get("workspace") != args.workspace:
+            continue
+        item = dict(record)
+        item["key"] = key
+        if rev is not None:
+            item["revision"] = rev
+        entries.append(item)
+
+    if args.json:
+        print(json.dumps(entries))
+    else:
+        for item in entries:
+            print(
+                f"{item.get('repo', '')}\t{item.get('workspace', '')}\t"
+                f"{item.get('environment_domain', '')}\t{item.get('project_title', '')}\t"
+                f"{item.get('project_id', '')}\t{item.get('workspace_root', '')}"
+            )
+    return EXIT_OK
+
+
+def scan_workspace_repos(workspace_dir: Path) -> list[tuple[Path, str]]:
+    found: list[tuple[Path, str]] = []
+    if not workspace_dir.is_dir():
+        return found
+    for project_dir in sorted(workspace_dir.iterdir()):
+        if not project_dir.is_dir() or project_dir.name.startswith("."):
+            continue
+        for repo_dir in sorted(project_dir.iterdir()):
+            if not repo_dir.is_dir() or repo_dir.name.startswith("."):
+                continue
+            bare = repo_dir / f"{repo_dir.name}.git"
+            if not (bare / "HEAD").is_file():
+                continue
+            proc = subprocess.run(
+                ["git", "-C", str(bare), "remote", "get-url", "origin"],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            if proc.returncode != 0 or not proc.stdout.strip():
+                continue
+            found.append((repo_dir, proc.stdout.strip()))
+    return found
+
+
+def cmd_sync(args: argparse.Namespace, client: NatsKVClient, cfg: dict[str, str]) -> int:
+    workspace_dir = Path(args.workspace_dir)
+    repos = scan_workspace_repos(workspace_dir)
+    cached_env = discover_local_environment()
+    cached_projects = discover_local_projects()
+
+    results: list[dict[str, Any]] = []
+    exit_code = EXIT_OK
+    for repo_dir, remote_url in repos:
+        try:
+            host, owner, repo = normalize_repo(remote_url)
+            canon = canonical_repo(host, owner, repo)
+            key = repo_to_key(host, owner, repo)
+            meta = resolve_local_metadata(
+                cfg=cfg,
+                workspace_arg=args.workspace,
+                domain_arg=args.environment_domain,
+                env_id_arg=args.environment_id,
+                path_arg=str(repo_dir),
+                project_id_arg=None,
+                project_title_arg=None,
+                cached_env=cached_env,
+                cached_projects=cached_projects,
+            )
+            if args.dry_run:
+                results.append({"status": "dry_run", "repo": canon, "key": key, "meta": meta})
+                if not args.json:
+                    print(f"dry-run: {canon} -> {format_owner_brief(meta)}")
+                continue
+            action, record = do_register_one(client, canon, key, meta, replace=args.replace)
+            results.append({"status": action, "repo": canon, "key": key, "record": record})
+            if not args.json:
+                print(f"{action}: {canon} -> {format_owner_brief(record)}")
+        except RegistryError as exc:
+            exit_code = max(exit_code, exc.exit_code)
+            results.append({"status": "error", "path": str(repo_dir), "remote": remote_url, "error": str(exc)})
+            print(f"repo-registry: {repo_dir}: {exc}", file=sys.stderr)
+
+    if args.json:
+        print(json.dumps(results))
+    return exit_code
+
+
+def build_parser() -> argparse.ArgumentParser:
+    epilog = """Exit codes:
+  0  Success (found, available, registered, removed, or listed)
+  1  Operational error (NATS, OpenBao, T3, or malformed record)
+  2  Usage or invalid input error
+  3  Repository is not registered (lookup, remove)
+  4  Ownership conflict (check, register, remove --expected-workspace)
+
+Examples:
+  repo-registry lookup wyrd-company/skills
+  repo-registry check wyrd-company/skills --path /workspace/workspaces/skills
+  repo-registry register wyrd-company/skills --path /workspace/workspaces/skills
+  repo-registry remove wyrd-company/skills --expected-workspace kaizen --yes
+  repo-registry list --workspace kaizen --json
+  repo-registry sync --dry-run
+"""
+    parser = argparse.ArgumentParser(
+        prog="repo-registry",
+        description="Look up, register, check, list, and remove repository-to-workspace mappings in NATS JetStream KV.",
+        epilog=epilog,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    parser.add_argument("--version", action="version", version=f"%(prog)s {VERSION}")
+    parser.add_argument("--server", help="NATS server URL (overrides REPO_REGISTRY_NATS_URL and /etc/workspace/config.yml)")
+    parser.add_argument("--bucket", help=f"JetStream KV bucket name (default: {DEFAULT_BUCKET})")
+
+    sub = parser.add_subparsers(dest="command", metavar="<command>")
+
+    p_lookup = sub.add_parser("lookup", help="Look up which workspace and T3 project owns a repository")
+    p_lookup.add_argument("repo", help="Repository specifier (owner/repo, host/owner/repo, or Git remote URL)")
+    p_lookup.add_argument("--json", action="store_true", help="Emit JSON output")
+
+    p_check = sub.add_parser("check", help="Check whether a repository conflicts with an existing registration")
+    p_check.add_argument("repo", help="Repository specifier (owner/repo, host/owner/repo, or Git remote URL)")
+    p_check.add_argument("--path", help="Intended local repository folder path (allows idempotent re-runs at the same path)")
+    p_check.add_argument("--workspace", help="Override workspace slug")
+    p_check.add_argument("--environment-id", help="Override T3 environment ID")
+    p_check.add_argument("--allow-tmp", action="store_true", help="Do not skip paths under $TMPDIR")
+    p_check.add_argument("--json", action="store_true", help="Emit JSON output")
+
+    p_reg = sub.add_parser("register", help="Register a repository folder in the current workspace")
+    p_reg.add_argument("repo", help="Repository specifier (owner/repo, host/owner/repo, or Git remote URL)")
+    p_reg.add_argument("--path", help="Repository folder path (defaults to current working directory)")
+    p_reg.add_argument("--project-id", help="Explicit T3 project ID (defaults to local T3 project matching --path)")
+    p_reg.add_argument("--project-title", help="Explicit T3 project title")
+    p_reg.add_argument("--workspace", help="Explicit workspace slug (defaults to /etc/workspace/config.yml)")
+    p_reg.add_argument("--environment-domain", help="Explicit environment domain/label")
+    p_reg.add_argument("--environment-id", help="Explicit T3 environment ID")
+    p_reg.add_argument("--replace", action="store_true", help="Replace an entry owned by another workspace or path (for migrations)")
+    p_reg.add_argument("--allow-tmp", action="store_true", help="Do not skip paths under $TMPDIR")
+    p_reg.add_argument("--json", action="store_true", help="Emit JSON output")
+
+    p_rm = sub.add_parser("remove", help="Remove a repository registration when a repo folder is deleted without replacement")
+    p_rm.add_argument("repo", help="Repository specifier (owner/repo, host/owner/repo, or Git remote URL)")
+    p_rm.add_argument("--expected-workspace", help="Refuse removal unless the entry is registered to this workspace")
+    p_rm.add_argument("--yes", action="store_true", help="Confirm removal without an interactive prompt")
+    p_rm.add_argument("--json", action="store_true", help="Emit JSON output")
+
+    p_list = sub.add_parser("list", help="List registered repositories")
+    p_list.add_argument("--owner", help="Filter by repository owner/organization")
+    p_list.add_argument("--host", default="github.com", help="Host used with --owner filter (default: github.com)")
+    p_list.add_argument("--workspace", help="Filter by workspace slug")
+    p_list.add_argument("--json", action="store_true", help="Emit JSON output")
+
+    p_sync = sub.add_parser("sync", help="Scan this workspace's repository folders and register each active one")
+    p_sync.add_argument("--workspace-dir", default="/workspace", help="Workspace root containing project folders (default: /workspace)")
+    p_sync.add_argument("--workspace", help="Explicit workspace slug")
+    p_sync.add_argument("--environment-domain", help="Explicit environment domain/label")
+    p_sync.add_argument("--environment-id", help="Explicit T3 environment ID")
+    p_sync.add_argument("--replace", action="store_true", help="Replace entries registered elsewhere")
+    p_sync.add_argument("--dry-run", action="store_true", help="Print what would be registered without writing")
+    p_sync.add_argument("--json", action="store_true", help="Emit JSON output")
+
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    if not args.command:
+        parser.print_help(sys.stderr)
+        return EXIT_USAGE
+
+    cfg = load_workspace_config()
+    server = args.server or os.environ.get("REPO_REGISTRY_NATS_URL") or cfg.get("nats_url") or DEFAULT_NATS_URL
+    bucket = args.bucket or os.environ.get("REPO_REGISTRY_BUCKET") or DEFAULT_BUCKET
+
+    if args.command in ("check", "register") and os.environ.get("REPO_REGISTRY_SKIP") == "1":
+        label = "conflict check" if args.command == "check" else "registration"
+        print(f"repo-registry: skipping {label} (REPO_REGISTRY_SKIP=1)", file=sys.stderr)
+        if getattr(args, "json", False):
+            print(json.dumps({"status": "skipped_env"}))
+        return EXIT_OK
+
+    try:
+        with NatsKVClient(server=server, bucket=bucket) as client:
+            if args.command == "lookup":
+                return cmd_lookup(args, client)
+            if args.command == "check":
+                return cmd_check(args, client, cfg)
+            if args.command == "register":
+                return cmd_register(args, client, cfg)
+            if args.command == "remove":
+                return cmd_remove(args, client)
+            if args.command == "list":
+                return cmd_list(args, client)
+            if args.command == "sync":
+                return cmd_sync(args, client, cfg)
+    except RegistryError as exc:
+        print(f"repo-registry: {exc}", file=sys.stderr)
+        return exc.exit_code
+    except KeyboardInterrupt:
+        print("repo-registry: interrupted.", file=sys.stderr)
+        return 130
+
+    parser.print_help(sys.stderr)
+    return EXIT_USAGE
+
+
+if __name__ == "__main__":
+    sys.exit(main())

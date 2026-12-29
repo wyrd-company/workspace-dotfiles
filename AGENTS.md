@@ -20,6 +20,8 @@ Postplan reads its API key from `~/.postplan/credentials.json`. On every apply, 
 
 `ledger` records the resources a thread or task acquires and how to clean them up, in Skate databases; the boat wrapper records sandboxes itself. See `docs/ledger.md`.
 
+`repo-registry` maps canonical Git repositories to their owning workspace, T3 environment, and T3 project in the shared NATS JetStream KV bucket `repo-registry`. See `docs/repo-registry.md`.
+
 chezmoi keeps one block in `~/.bashrc` and `~/.zshrc` that sources `~/.config/shell/rc.d/*.sh`; shell integration for a tool goes there. The rest of those files is left alone. See `docs/shell.md`.
 
 Forks add data in `.chezmoidata/zz-fork/*.yml` and operator notes in `.includes/fork/*.md`; upstream never commits there. See `docs/fork-overlay.md`.
