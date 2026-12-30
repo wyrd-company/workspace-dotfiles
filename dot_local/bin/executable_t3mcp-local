@@ -1,0 +1,207 @@
+#!/usr/bin/env python3
+"""Ensure a local t3c profile for t3code-mcp and exec t3code-mcp against it."""
+
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+from urllib.parse import urlparse
+
+
+COMMAND = "t3mcp-local"
+TIMEOUT = 10
+REQUIRED_SCOPES = (
+    "orchestration:read",
+    "orchestration:operate",
+    "diagnostics:read",
+    "terminal:read",
+    "terminal:operate",
+)
+
+
+class PairingError(Exception):
+    pass
+
+
+def prepend_local_bin():
+    local_bin = str(Path.home() / ".local/bin")
+    current = os.environ.get("PATH", "")
+    parts = current.split(os.pathsep) if current else []
+    if local_bin not in parts:
+        os.environ["PATH"] = f"{local_bin}{os.pathsep}{current}" if current else local_bin
+
+
+def resolve_port():
+    port = os.environ.get("T3CODE_PORT") or "3773"
+    if not port.isdigit() or port.startswith("0") or int(port) > 65535:
+        raise PairingError("invalid T3CODE_PORT")
+    return port
+
+
+def normalize_url(url):
+    return url.rstrip("/")
+
+
+def is_local_url(url, port):
+    parsed = urlparse(url)
+    return (
+        parsed.scheme == "http"
+        and (str(parsed.port) if parsed.port else "80") == port
+        and parsed.hostname in ("127.0.0.1", "localhost", "::1")
+        and parsed.username is None
+        and parsed.password is None
+        and parsed.path in ("", "/")
+        and not parsed.query
+        and not parsed.fragment
+    )
+
+
+def t3c_config_path():
+    if os.environ.get("T3C_CONFIG_HOME"):
+        return Path(os.environ["T3C_CONFIG_HOME"]) / "config.json"
+    xdg = os.environ.get("XDG_CONFIG_HOME")
+    base = Path(xdg) if xdg else Path.home() / ".config"
+    return base / "t3c/config.json"
+
+
+def read_t3c_config():
+    try:
+        data = json.loads(t3c_config_path().read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def config_profile_url(profile):
+    servers = read_t3c_config().get("servers")
+    if not isinstance(servers, dict):
+        return None
+    entry = servers.get(profile)
+    if not isinstance(entry, dict):
+        return None
+    url = entry.get("url")
+    return url if isinstance(url, str) else None
+
+
+def run_cmd(argv, stdin=None):
+    return subprocess.run(
+        argv,
+        input=stdin,
+        text=True,
+        capture_output=True,
+        check=True,
+        timeout=TIMEOUT,
+    ).stdout
+
+
+def profile_is_ready(profile, port):
+    if not shutil.which("t3c"):
+        return False
+    try:
+        output = run_cmd(["t3c", "--json", "auth", "status"])
+        payload = json.loads(output)
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return False
+    profiles = payload.get("data", {}).get("profiles", [])
+    if not isinstance(profiles, list):
+        return False
+    required = set(REQUIRED_SCOPES)
+    for entry in profiles:
+        if not isinstance(entry, dict) or entry.get("name") != profile:
+            continue
+        url = entry.get("url")
+        scopes = entry.get("scopes")
+        if (
+            isinstance(url, str)
+            and is_local_url(url, port)
+            and entry.get("authenticated") is True
+            and isinstance(scopes, list)
+            and required.issubset(scopes)
+        ):
+            return True
+    return False
+
+
+def pair_profile(profile, port, base_url):
+    existing_url = config_profile_url(profile)
+    if existing_url is not None and not is_local_url(existing_url, port):
+        raise PairingError("the local pairing profile name is already in use for another server")
+
+    if not shutil.which("t3") or not shutil.which("t3c"):
+        raise PairingError("t3 and t3c must be installed to pair with the local T3 Code server")
+
+    create_argv = ["t3", "auth", "pairing", "create"]
+    for scope in REQUIRED_SCOPES:
+        create_argv.extend(["--scope", scope])
+    create_argv.extend(["--ttl", "5m", "--label", profile, "--json"])
+
+    try:
+        created = json.loads(run_cmd(create_argv))
+        credential = created.get("credential") if isinstance(created, dict) else None
+        if not isinstance(credential, str) or not credential:
+            raise PairingError("could not mint a local T3 Code pairing token")
+        run_cmd(
+            [
+                "t3c",
+                "--credential-store",
+                "file",
+                "--server",
+                base_url,
+                "auth",
+                "pair",
+                "--name",
+                profile,
+                "--pairing-token-stdin",
+                "--renewable",
+            ],
+            stdin=f"{credential}\n",
+        )
+    except PairingError:
+        raise
+    except (OSError, subprocess.SubprocessError, ValueError) as exc:
+        raise PairingError(
+            "could not pair t3c; check that the local T3 Code server is running and owned by this user"
+        ) from exc
+
+
+def main():
+    prepend_local_bin()
+    args = sys.argv[1:]
+    if args == ["--help"]:
+        print(
+            "Usage: t3mcp-local [--pair | --help] [t3code-mcp args...]\n"
+            "Ensure a local renewable t3c profile for t3code-mcp and launch t3code-mcp against it.\n"
+            "--pair only checks or sets up the local t3c pairing."
+        )
+        return 0
+
+    port = resolve_port()
+    profile = f"t3mcp-local-{port}"
+    base_url = f"http://127.0.0.1:{port}"
+
+    if args == ["--pair"]:
+        if not profile_is_ready(profile, port):
+            pair_profile(profile, port, base_url)
+            if not profile_is_ready(profile, port):
+                raise PairingError("the local t3c pairing did not grant the required t3code-mcp scopes")
+        return 0
+
+    existing_url = config_profile_url(profile)
+    if existing_url is None or not is_local_url(existing_url, port):
+        pair_profile(profile, port, base_url)
+
+    server_bin = shutil.which("t3code-mcp")
+    if not server_bin:
+        raise PairingError("t3code-mcp is not installed; apply workspace dotfiles to install it")
+
+    os.execv(server_bin, [server_bin, "--profile", profile, *args])
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except PairingError as error:
+        print(f"{COMMAND}: {error}", file=sys.stderr)
+        sys.exit(1)

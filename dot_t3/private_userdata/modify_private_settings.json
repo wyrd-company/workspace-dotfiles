@@ -9,6 +9,7 @@
   Each providerInstances entry sets only driver, displayName and enabled, so other instances
   and any extra keys T3 stores on an instance stay. The legacy Grok instance is removed.
   An explicit disabled Cursor instance prevents T3 Code from restoring Grok Build by default.
+  Each mcpServers entry sets only enabled and transport, so other MCP servers stay.
 */ -}}
 {{- $managed := `
 {
@@ -216,6 +217,17 @@
   }
 }
 ` | fromJson -}}
+{{- $mcpServers := dict
+  "t3mcp" (dict
+    "enabled" true
+    "transport" (dict
+      "type" "stdio"
+      "command" (printf "%s/.local/bin/t3mcp-local" .chezmoi.homeDir)
+      "args" (list)
+      "env" (list)
+    )
+  )
+-}}
 {{- $config := dict -}}
 {{- if trim .chezmoi.stdin -}}
 {{-   $config = fromJson .chezmoi.stdin -}}
@@ -245,6 +257,15 @@
 {{-     $current := dig "providerInstances" $name $key "\x00unset" $config -}}
 {{-     if ne (toJson $current) (toJson $value) -}}
 {{-       $config = setValueAtPath (printf "providerInstances.%s.%s" $name $key) $value $config -}}
+{{-       $changed = true -}}
+{{-     end -}}
+{{-   end -}}
+{{- end -}}
+{{- range $name, $entry := $mcpServers -}}
+{{-   range $key, $value := $entry -}}
+{{-     $current := dig "mcpServers" $name $key "\x00unset" $config -}}
+{{-     if ne (toJson $current) (toJson $value) -}}
+{{-       $config = setValueAtPath (printf "mcpServers.%s.%s" $name $key) $value $config -}}
 {{-       $changed = true -}}
 {{-     end -}}
 {{-   end -}}

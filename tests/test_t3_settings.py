@@ -163,6 +163,17 @@ DISABLED_CURSOR = {"driver": "cursor", "enabled": False}
 INSTANCES = {
     "antigravity": {"driver": "antigravity", "displayName": "Antigravity", "enabled": True},
 }
+MCP_SERVERS = {
+    "t3mcp": {
+        "enabled": True,
+        "transport": {
+            "type": "stdio",
+            "command": str(Path.home() / ".local/bin/t3mcp-local"),
+            "args": [],
+            "env": [],
+        },
+    },
+}
 
 
 @unittest.skipUnless(shutil.which("chezmoi"), "chezmoi is not installed")
@@ -184,12 +195,16 @@ class SettingsTemplateTests(unittest.TestCase):
         for name, entry in INSTANCES.items():
             for key, value in entry.items():
                 self.assertEqual(data["providerInstances"][name][key], value, f"{name}.{key}")
+        for name, entry in MCP_SERVERS.items():
+            for key, value in entry.items():
+                self.assertEqual(data["mcpServers"][name][key], value, f"mcpServers.{name}.{key}")
 
     def test_empty_stdin_writes_only_the_owned_keys(self):
         data = json.loads(self.render(""))
         self.assert_owned(data)
-        self.assertEqual(set(data), {"providerInstances", *MANAGED})
+        self.assertEqual(set(data), {"providerInstances", "mcpServers", *MANAGED})
         self.assertEqual(data["providerInstances"], {**INSTANCES, "cursor": DISABLED_CURSOR})
+        self.assertEqual(data["mcpServers"], MCP_SERVERS)
 
     def test_keeps_other_settings_instances_and_instance_keys(self):
         existing = {
@@ -203,6 +218,12 @@ class SettingsTemplateTests(unittest.TestCase):
                 "antigravity": {"driver": "wrong", "displayName": "Old", "enabled": False, "account": "kept"},
                 "cursor": {"driver": "cursor", "displayName": "Old", "enabled": False, "usageAccess": "allowed"},
             },
+            "mcpServers": {
+                "custom": {
+                    "enabled": True,
+                    "transport": {"type": "http", "url": "https://example.test/mcp", "headers": []},
+                },
+            },
             "theme": "system",
         }
         rendered = self.render(json.dumps(existing))
@@ -214,6 +235,7 @@ class SettingsTemplateTests(unittest.TestCase):
         self.assertEqual(data["providerInstances"]["codex"], existing["providerInstances"]["codex"])
         self.assertEqual(data["providerInstances"]["antigravity"]["account"], "kept")
         self.assertEqual(data["providerInstances"]["cursor"], existing["providerInstances"]["cursor"])
+        self.assertEqual(data["mcpServers"]["custom"], existing["mcpServers"]["custom"])
         again = self.render(rendered)
         self.assertEqual(again, rendered)
 
@@ -225,6 +247,7 @@ class SettingsTemplateTests(unittest.TestCase):
                 "antigravity": {"displayName": "Antigravity", "driver": "antigravity", "enabled": True, "extra": 1},
                 "cursor": DISABLED_CURSOR,
             },
+            "mcpServers": MCP_SERVERS,
         }
         # Custom 4-space indentation proves the template returned stdin untouched.
         content = json.dumps(matching, indent=4) + "\n"
@@ -356,6 +379,7 @@ class SettingsApplyTests(unittest.TestCase):
         self.assertIsNone(data["sidebarAutoSettleAfterDays"])
         self.assertFalse(data["sidebarAutoSettleOnMerge"])
         self.assertEqual(data["providerInstances"], {**INSTANCES, "cursor": DISABLED_CURSOR})
+        self.assertEqual(data["mcpServers"], MCP_SERVERS)
         self.assertEqual(stat.S_IMODE(self.settings.parent.stat().st_mode), 0o700)
         self.assertEqual(stat.S_IMODE(self.settings.stat().st_mode), 0o600)
         self.apply()
