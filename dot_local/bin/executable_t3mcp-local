@@ -100,8 +100,16 @@ def profile_is_ready(profile, port):
     if not shutil.which("t3c"):
         return False
     try:
-        output = run_cmd(["t3c", "--json", "auth", "status"])
-        payload = json.loads(output)
+        # t3c auth status exits nonzero when an unrelated profile is unauthenticated,
+        # while still emitting the full JSON status for all profiles on stdout.
+        result = subprocess.run(
+            ["t3c", "--json", "auth", "status"],
+            text=True,
+            capture_output=True,
+            check=False,
+            timeout=TIMEOUT,
+        )
+        payload = json.loads(result.stdout)
     except (OSError, subprocess.SubprocessError, ValueError):
         return False
     profiles = payload.get("data", {}).get("profiles", [])
@@ -181,16 +189,13 @@ def main():
     profile = f"t3mcp-local-{port}"
     base_url = f"http://127.0.0.1:{port}"
 
-    if args == ["--pair"]:
-        if not profile_is_ready(profile, port):
-            pair_profile(profile, port, base_url)
-            if not profile_is_ready(profile, port):
-                raise PairingError("the local t3c pairing did not grant the required t3code-mcp scopes")
-        return 0
-
-    existing_url = config_profile_url(profile)
-    if existing_url is None or not is_local_url(existing_url, port):
+    if not profile_is_ready(profile, port):
         pair_profile(profile, port, base_url)
+        if not profile_is_ready(profile, port):
+            raise PairingError("the local t3c pairing did not grant the required t3code-mcp scopes")
+
+    if args == ["--pair"]:
+        return 0
 
     server_bin = shutil.which("t3code-mcp")
     if not server_bin:

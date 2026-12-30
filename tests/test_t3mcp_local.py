@@ -78,8 +78,9 @@ class T3McpLocalTests(unittest.TestCase):
             "state_path = pathlib.Path(os.environ['T3MCP_TEST_STATE'])\n"
             "state = json.loads(state_path.read_text()) if state_path.exists() else {'profiles': []}\n"
             "if args == ['--json', 'auth', 'status']:\n"
-            "    print(json.dumps({'data': {'profiles': state['profiles']}, 'exitCode': 0}))\n"
-            "    sys.exit(0)\n"
+            "    exit_code = state.get('status_exit_code', 0)\n"
+            "    print(json.dumps({'data': {'profiles': state['profiles']}, 'exitCode': exit_code}))\n"
+            "    sys.exit(exit_code)\n"
             "if 'pair' in args:\n"
             "    name = args[args.index('--name') + 1]\n"
             "    server = args[args.index('--server') + 1]\n"
@@ -175,19 +176,62 @@ class T3McpLocalTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertTrue(any(call[0] == "t3" for call in self.calls()))
 
-    def test_launch_pairs_lazily_without_polluting_stdout_and_uses_fast_path_next(self):
+    def test_pair_ignores_nonzero_status_from_unrelated_profile(self):
+        self.state.write_text(json.dumps({
+            "status_exit_code": 9,
+            "profiles": [
+                {
+                    "name": "unrelated-broken",
+                    "url": "https://other.example",
+                    "current": True,
+                    "authenticated": False,
+                    "scopes": [],
+                },
+                {
+                    "name": "t3mcp-local-3773",
+                    "url": "http://127.0.0.1:3773",
+                    "authenticated": True,
+                    "scopes": REQUIRED_SCOPES,
+                },
+            ],
+        }))
+        result = self.run_cmd("--pair")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(len(self.calls()), 1)
+        self.assertEqual(self.calls()[0][:4], ["t3c", "--json", "auth", "status"])
+
+    def test_launch_pairs_lazily_without_polluting_stdout_and_skips_repair_when_ready(self):
         result = self.run_cmd()
         self.assertEqual(result.returncode, 0, result.stderr)
         # Stdout must contain only t3code-mcp output, never t3c pairing text.
         self.assertEqual(json.loads(result.stdout), {"server_argv": ["--profile", "t3mcp-local-3773"]})
         self.assertTrue(any(call[0] == "t3" for call in self.calls()))
 
-        # Second launch uses fast path from ~/.config/t3c/config.json without calling t3 or t3c.
+        # Second launch checks status and skips re-pairing when already authenticated.
         self.log.unlink()
         second = self.run_cmd("tools")
         self.assertEqual(second.returncode, 0, second.stderr)
         self.assertEqual(json.loads(second.stdout), {"server_argv": ["--profile", "t3mcp-local-3773", "tools"]})
-        self.assertEqual(self.calls(), [])
+        self.assertEqual(len(self.calls()), 1)
+        self.assertEqual(self.calls()[0][:4], ["t3c", "--json", "auth", "status"])
+
+    def test_launch_repairs_unauthenticated_profile_even_when_url_is_saved(self):
+        cfg = self.home / ".config/t3c/config.json"
+        cfg.parent.mkdir(parents=True, exist_ok=True)
+        cfg.write_text(json.dumps({"servers": {"t3mcp-local-3773": {"url": "http://127.0.0.1:3773"}}}))
+        self.state.write_text(json.dumps({
+            "status_exit_code": 9,
+            "profiles": [{
+                "name": "t3mcp-local-3773",
+                "url": "http://127.0.0.1:3773",
+                "authenticated": False,
+                "scopes": [],
+            }],
+        }))
+        result = self.run_cmd()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout), {"server_argv": ["--profile", "t3mcp-local-3773"]})
+        self.assertTrue(any(call[0] == "t3" for call in self.calls()))
 
     def test_refuses_to_overwrite_non_local_profile_with_same_name(self):
         cfg = self.home / ".config/t3c/config.json"
