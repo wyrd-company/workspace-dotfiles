@@ -165,14 +165,53 @@ echo "$*: ${GH_TOKEN:-the active account}${GH_CONFIG_DIR:+ on $DBUS_SESSION_BUS_
         git.chmod(0o755)
         operators = root / ".config/git/operators"
         operators.mkdir(parents=True, exist_ok=True)
-        (operators / "ada").write_text('OP_GITHUB_LOGIN="ada"\n')
-        (operators / "grace").write_text('OP_GITHUB_LOGIN="GraceH"\n')
+        (operators / "ada").write_text(
+            'OP_NAME="Ada Lovelace"\n'
+            'OP_GITHUB_LOGIN="ada"\n'
+            'OP_EMAIL_DEFAULT="ada@example.test"\n'
+        )
+        (operators / "grace").write_text(
+            'OP_NAME="Grace Hopper"\n'
+            'OP_GITHUB_LOGIN="GraceH"\n'
+            'OP_EMAIL_DEFAULT="grace@example.test"\n'
+            'OP_EMAIL_WORK="grace@work.example.test"\n'
+        )
         env = dict(self.env, HOME=str(root), T3CODE_THREAD_ID=thread, CLAUDECODE="1", GH_TOKEN="app-token")
         return subprocess.run(["bash", str(SHIM), "--as-user", *args], env=env, capture_output=True, text=True)
 
     def test_as_user_in_a_thread_is_the_operator_the_thread_works_for(self):
         result = self.as_user("api", "user", thread="grace")
         self.assertEqual((result.returncode, result.stdout, result.stderr), (0, "api user: grace-token\n", ""))
+
+    def test_as_user_resolves_git_identity_name_and_email(self):
+        for identity in (
+            "Grace Hopper <grace@example.test>",
+            "Grace Hopper <GRACE@WORK.EXAMPLE.TEST>",
+            "Grace Hopper <other@example.test>",
+        ):
+            with self.subTest(identity=identity):
+                result = self.as_user("api", "user", thread=identity)
+                self.assertEqual((result.returncode, result.stdout, result.stderr), (0, "api user: grace-token\n", ""))
+
+    def test_as_user_stops_when_git_identity_matches_no_operator_or_is_ambiguous(self):
+        result = self.as_user("api", "user", thread="Unknown Person <nobody@example.test>")
+        self.assertEqual((result.returncode, result.stdout), (1, ""))
+        self.assertIn("no operator file", result.stderr)
+
+        operators = Path(self.temp.name) / ".config/git/operators"
+        (operators / "grace2").write_text(
+            'OP_NAME="Grace Hopper"\n'
+            'OP_GITHUB_LOGIN="Grace2"\n'
+            'OP_EMAIL_DEFAULT="grace@example.test"\n'
+        )
+        for identity in (
+            "Grace Hopper <grace@example.test>",
+            "Grace Hopper <other@example.test>",
+        ):
+            with self.subTest(identity=identity):
+                result = self.as_user("api", "user", thread=identity)
+                self.assertEqual((result.returncode, result.stdout), (1, ""))
+                self.assertIn("more than one operator matches", result.stderr)
 
     def test_as_user_never_falls_back_to_another_person_s_account(self):
         result = self.as_user("api", "user", thread="ada")

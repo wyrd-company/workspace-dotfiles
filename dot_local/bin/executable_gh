@@ -31,9 +31,59 @@ if [ "${1:-}" = --as-user ]; then
   shift
   unset GH_TOKEN GITHUB_TOKEN GH_ENTERPRISE_TOKEN GITHUB_ENTERPRISE_TOKEN
   if [ -n "${T3CODE_THREAD_ID:-}" ]; then
-    handle=$(git operator show) || exit 1
+    operators_dir="$HOME/.config/git/operators"
+    who=$(git operator show) || exit 1
+    op_file=""
+    if [[ "$who" != */* ]] && [ -r "$operators_dir/$who" ]; then
+      op_file="$operators_dir/$who"
+    elif [[ "$who" =~ ^(.+)[[:space:]]\<([^<>]+)\>$ ]]; then
+      id_name="${BASH_REMATCH[1]}"
+      id_email="${BASH_REMATCH[2],,}"
+      email_matches=()
+      name_matches=()
+      for f in "$operators_dir"/*; do
+        [ -r "$f" ] || continue
+        match_kind=$(
+          # shellcheck source=/dev/null
+          . "$f"
+          for var in "${!OP_EMAIL_@}"; do
+            if [ "${!var,,}" = "$id_email" ]; then
+              echo email
+              exit 0
+            fi
+          done
+          if [ -n "${OP_NAME:-}" ] && [ "${OP_NAME,,}" = "${id_name,,}" ]; then
+            echo name
+          fi
+        )
+        case "$match_kind" in
+          email) email_matches+=("$f") ;;
+          name) name_matches+=("$f") ;;
+        esac
+      done
+      if [ "${#email_matches[@]}" -eq 1 ]; then
+        op_file="${email_matches[0]}"
+      elif [ "${#email_matches[@]}" -gt 1 ]; then
+        echo "gh-shim: more than one operator matches '$who' in $operators_dir." >&2
+        exit 1
+      elif [ "${#name_matches[@]}" -eq 1 ]; then
+        op_file="${name_matches[0]}"
+      elif [ "${#name_matches[@]}" -gt 1 ]; then
+        echo "gh-shim: more than one operator matches '$who' in $operators_dir." >&2
+        exit 1
+      fi
+    fi
+    if [ -z "$op_file" ]; then
+      echo "gh-shim: no operator file in $operators_dir matches '$who'." >&2
+      exit 1
+    fi
+    handle=$(basename "$op_file")
     # shellcheck source=/dev/null
-    . "$HOME/.config/git/operators/$handle"
+    . "$op_file"
+    if [ -z "${OP_GITHUB_LOGIN:-}" ]; then
+      echo "gh-shim: operator '$handle' has no OP_GITHUB_LOGIN in $op_file." >&2
+      exit 1
+    fi
     # gh renews an expired login here. The notice that a login expires would come with every call.
     GH_TOKEN=$("$real_gh" auth token --hostname github.com --user "$OP_GITHUB_LOGIN" 2> >(grep -v 'This token will expire' >&2)) || {
       echo "gh-shim: $handle signs in with \`gh auth login\` in a terminal. See docs/keyring.md in workspace-dotfiles." >&2
