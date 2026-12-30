@@ -7,6 +7,7 @@ from pathlib import Path
 import shutil
 import subprocess
 import sys
+import tempfile
 from urllib.parse import urlparse
 
 
@@ -58,12 +59,16 @@ def is_local_url(url, port):
     )
 
 
-def t3c_config_path():
+def t3c_config_dir():
     if os.environ.get("T3C_CONFIG_HOME"):
-        return Path(os.environ["T3C_CONFIG_HOME"]) / "config.json"
+        return Path(os.environ["T3C_CONFIG_HOME"])
     xdg = os.environ.get("XDG_CONFIG_HOME")
     base = Path(xdg) if xdg else Path.home() / ".config"
-    return base / "t3c/config.json"
+    return base / "t3c"
+
+
+def t3c_config_path():
+    return t3c_config_dir() / "config.json"
 
 
 def read_t3c_config():
@@ -97,19 +102,35 @@ def run_cmd(argv, stdin=None):
 
 
 def profile_is_ready(profile, port):
+    existing_url = config_profile_url(profile)
+    if existing_url is None or not is_local_url(existing_url, port):
+        return False
     if not shutil.which("t3c"):
         return False
+    credentials_dir = t3c_config_dir() / "credentials"
+    if not credentials_dir.is_dir():
+        return False
     try:
-        # t3c auth status exits nonzero when an unrelated profile is unauthenticated,
-        # while still emitting the full JSON status for all profiles on stdout.
-        result = subprocess.run(
-            ["t3c", "--json", "auth", "status"],
-            text=True,
-            capture_output=True,
-            check=False,
-            timeout=TIMEOUT,
-        )
-        payload = json.loads(result.stdout)
+        # Probe only the dedicated local profile on the file credential store so
+        # slow/unreachable peers or a user-configured Vault store cannot block or
+        # invalidate the local MCP pairing.
+        with tempfile.TemporaryDirectory(prefix="t3mcp-probe-") as probe_dir:
+            probe_path = Path(probe_dir)
+            (probe_path / "config.json").write_text(
+                json.dumps({"servers": {profile: {"url": existing_url}}, "current": profile}),
+                encoding="utf-8",
+            )
+            (probe_path / "credentials").symlink_to(credentials_dir, target_is_directory=True)
+            env = dict(os.environ, T3C_CONFIG_HOME=probe_dir)
+            result = subprocess.run(
+                ["t3c", "--credential-store", "file", "--json", "auth", "status"],
+                text=True,
+                capture_output=True,
+                check=False,
+                timeout=TIMEOUT,
+                env=env,
+            )
+            payload = json.loads(result.stdout)
     except (OSError, subprocess.SubprocessError, ValueError):
         return False
     profiles = payload.get("data", {}).get("profiles", [])

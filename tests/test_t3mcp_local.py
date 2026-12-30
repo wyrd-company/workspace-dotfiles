@@ -73,22 +73,26 @@ class T3McpLocalTests(unittest.TestCase):
             "import json, os, pathlib, sys\n"
             "args = sys.argv[1:]\n"
             "stdin_text = sys.stdin.read() if not sys.stdin.isatty() else ''\n"
+            "cfg_dir = pathlib.Path(os.environ.get('T3C_CONFIG_HOME') or (pathlib.Path(os.environ['HOME']) / '.config/t3c'))\n"
+            "cfg_path = cfg_dir / 'config.json'\n"
+            "cfg_servers = sorted(json.loads(cfg_path.read_text()).get('servers', {}).keys()) if cfg_path.exists() else []\n"
             "with open(os.environ['T3MCP_TEST_LOG'], 'a') as log:\n"
-            "    print(json.dumps(['t3c', *args, {'stdin': stdin_text}]), file=log)\n"
+            "    print(json.dumps(['t3c', *args, {'stdin': stdin_text, 'servers': cfg_servers}]), file=log)\n"
             "state_path = pathlib.Path(os.environ['T3MCP_TEST_STATE'])\n"
             "state = json.loads(state_path.read_text()) if state_path.exists() else {'profiles': []}\n"
-            "if args == ['--json', 'auth', 'status']:\n"
+            "if args == ['--credential-store', 'file', '--json', 'auth', 'status']:\n"
             "    exit_code = state.get('status_exit_code', 0)\n"
-            "    print(json.dumps({'data': {'profiles': state['profiles']}, 'exitCode': exit_code}))\n"
+            "    profiles = [p for p in state['profiles'] if p['name'] in cfg_servers]\n"
+            "    print(json.dumps({'data': {'profiles': profiles}, 'exitCode': exit_code}))\n"
             "    sys.exit(exit_code)\n"
             "if 'pair' in args:\n"
             "    name = args[args.index('--name') + 1]\n"
             "    server = args[args.index('--server') + 1]\n"
-            "    cfg = pathlib.Path(os.environ['HOME']) / '.config/t3c/config.json'\n"
-            "    cfg.parent.mkdir(parents=True, exist_ok=True)\n"
-            "    data = json.loads(cfg.read_text()) if cfg.exists() else {'servers': {}}\n"
+            "    cfg_dir.mkdir(parents=True, exist_ok=True)\n"
+            "    (cfg_dir / 'credentials').mkdir(parents=True, exist_ok=True)\n"
+            "    data = json.loads(cfg_path.read_text()) if cfg_path.exists() else {'servers': {}}\n"
             "    data.setdefault('servers', {})[name] = {'url': server}\n"
-            "    cfg.write_text(json.dumps(data))\n"
+            "    cfg_path.write_text(json.dumps(data))\n"
             "    profiles = [p for p in state['profiles'] if p['name'] != name]\n"
             f"    profiles.append({{'name': name, 'url': server, 'authenticated': True, 'scopes': {REQUIRED_SCOPES!r}}})\n"
             "    state['profiles'] = profiles\n"
@@ -132,9 +136,8 @@ class T3McpLocalTests(unittest.TestCase):
         result = self.run_cmd("--pair")
         self.assertEqual(result.returncode, 0, result.stderr)
         calls = self.calls()
-        self.assertEqual(calls[0][:4], ["t3c", "--json", "auth", "status"])
         self.assertEqual(
-            calls[1],
+            calls[0],
             [
                 "t3", "auth", "pairing", "create",
                 "--scope", "orchestration:read",
@@ -148,22 +151,29 @@ class T3McpLocalTests(unittest.TestCase):
             ],
         )
         self.assertEqual(
-            calls[2],
+            calls[1][:11],
             [
                 "t3c", "--credential-store", "file", "--server", "http://127.0.0.1:3773",
                 "auth", "pair", "--name", "t3mcp-local-3773", "--pairing-token-stdin", "--renewable",
-                {"stdin": "pair-secret-token\n"},
             ],
         )
+        self.assertEqual(calls[1][11]["stdin"], "pair-secret-token\n")
+        self.assertEqual(calls[2][:6], ["t3c", "--credential-store", "file", "--json", "auth", "status"])
+        self.assertEqual(calls[2][6]["servers"], ["t3mcp-local-3773"])
 
         # Second --pair sees the profile is already ready and does not re-pair.
         self.log.unlink()
         again = self.run_cmd("--pair")
         self.assertEqual(again.returncode, 0, again.stderr)
         self.assertEqual(len(self.calls()), 1)
-        self.assertEqual(self.calls()[0][:4], ["t3c", "--json", "auth", "status"])
+        self.assertEqual(self.calls()[0][:6], ["t3c", "--credential-store", "file", "--json", "auth", "status"])
+        self.assertEqual(self.calls()[0][6]["servers"], ["t3mcp-local-3773"])
 
     def test_pair_repairs_when_scopes_are_incomplete(self):
+        cfg = self.home / ".config/t3c/config.json"
+        cfg.parent.mkdir(parents=True, exist_ok=True)
+        (cfg.parent / "credentials").mkdir(parents=True, exist_ok=True)
+        cfg.write_text(json.dumps({"servers": {"t3mcp-local-3773": {"url": "http://127.0.0.1:3773"}}}))
         self.state.write_text(json.dumps({
             "profiles": [{
                 "name": "t3mcp-local-3773",
@@ -176,13 +186,22 @@ class T3McpLocalTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertTrue(any(call[0] == "t3" for call in self.calls()))
 
-    def test_pair_ignores_nonzero_status_from_unrelated_profile(self):
+    def test_pair_probes_only_dedicated_profile_on_file_store(self):
+        cfg = self.home / ".config/t3c/config.json"
+        cfg.parent.mkdir(parents=True, exist_ok=True)
+        (cfg.parent / "credentials").mkdir(parents=True, exist_ok=True)
+        cfg.write_text(json.dumps({
+            "current": "unrelated-slow",
+            "servers": {
+                "unrelated-slow": {"url": "https://slow.example"},
+                "t3mcp-local-3773": {"url": "http://127.0.0.1:3773"},
+            },
+        }))
         self.state.write_text(json.dumps({
-            "status_exit_code": 9,
             "profiles": [
                 {
-                    "name": "unrelated-broken",
-                    "url": "https://other.example",
+                    "name": "unrelated-slow",
+                    "url": "https://slow.example",
                     "current": True,
                     "authenticated": False,
                     "scopes": [],
@@ -198,7 +217,8 @@ class T3McpLocalTests(unittest.TestCase):
         result = self.run_cmd("--pair")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(len(self.calls()), 1)
-        self.assertEqual(self.calls()[0][:4], ["t3c", "--json", "auth", "status"])
+        self.assertEqual(self.calls()[0][:6], ["t3c", "--credential-store", "file", "--json", "auth", "status"])
+        self.assertEqual(self.calls()[0][6]["servers"], ["t3mcp-local-3773"])
 
     def test_launch_pairs_lazily_without_polluting_stdout_and_skips_repair_when_ready(self):
         result = self.run_cmd()
@@ -213,11 +233,13 @@ class T3McpLocalTests(unittest.TestCase):
         self.assertEqual(second.returncode, 0, second.stderr)
         self.assertEqual(json.loads(second.stdout), {"server_argv": ["--profile", "t3mcp-local-3773", "tools"]})
         self.assertEqual(len(self.calls()), 1)
-        self.assertEqual(self.calls()[0][:4], ["t3c", "--json", "auth", "status"])
+        self.assertEqual(self.calls()[0][:6], ["t3c", "--credential-store", "file", "--json", "auth", "status"])
+        self.assertEqual(self.calls()[0][6]["servers"], ["t3mcp-local-3773"])
 
     def test_launch_repairs_unauthenticated_profile_even_when_url_is_saved(self):
         cfg = self.home / ".config/t3c/config.json"
         cfg.parent.mkdir(parents=True, exist_ok=True)
+        (cfg.parent / "credentials").mkdir(parents=True, exist_ok=True)
         cfg.write_text(json.dumps({"servers": {"t3mcp-local-3773": {"url": "http://127.0.0.1:3773"}}}))
         self.state.write_text(json.dumps({
             "status_exit_code": 9,
