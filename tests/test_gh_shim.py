@@ -195,13 +195,14 @@ echo "$*: ${GH_TOKEN:-the active account}${GH_CONFIG_DIR:+ on $DBUS_SESSION_BUS_
                 self.assertEqual((result.returncode, result.stdout, result.stderr), (0, "api user: grace-token\n", ""))
 
     def test_as_user_stops_when_git_identity_is_unknown_conflicting_ambiguous_or_missing_login(self):
-        for identity, expected_err in (
-            ("Unknown Person <nobody@example.test>", "no operator file"),
-            ("Grace Hopper <other@example.test>", "no operator file"),
-            ("Ada Lovelace <grace@example.test>", "conflicts across operators"),
+        for identity, expected_err, extra_env in (
+            ("Unknown Person <nobody@example.test>", "no operator file", {"OP_EMAIL_INHERITED": "nobody@example.test"}),
+            ("Grace Hopper <other@example.test>", "no operator file", None),
+            ("Ada Lovelace <grace@example.test>", "conflicts across operators", None),
+            ("ADA LOVELACE <grace@example.test>", "conflicts across operators", None),
         ):
             with self.subTest(identity=identity):
-                result = self.as_user("api", "user", thread=identity)
+                result = self.as_user("api", "user", thread=identity, extra_env=extra_env)
                 self.assertEqual((result.returncode, result.stdout), (1, ""))
                 self.assertIn(expected_err, result.stderr)
 
