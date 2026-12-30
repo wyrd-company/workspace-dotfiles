@@ -76,13 +76,15 @@ class T3McpLocalTests(unittest.TestCase):
             "cfg_dir = pathlib.Path(os.environ.get('T3C_CONFIG_HOME') or (pathlib.Path(os.environ['HOME']) / '.config/t3c'))\n"
             "cfg_path = cfg_dir / 'config.json'\n"
             "cfg_servers = sorted(json.loads(cfg_path.read_text()).get('servers', {}).keys()) if cfg_path.exists() else []\n"
+            "creds_dir = cfg_dir / 'credentials'\n"
+            "creds_ok = creds_dir.is_dir()\n"
             "with open(os.environ['T3MCP_TEST_LOG'], 'a') as log:\n"
-            "    print(json.dumps(['t3c', *args, {'stdin': stdin_text, 'servers': cfg_servers}]), file=log)\n"
+            "    print(json.dumps(['t3c', *args, {'stdin': stdin_text, 'servers': cfg_servers, 'creds_ok': creds_ok, 't3_server_url': os.environ.get('T3_SERVER_URL'), 't3_token': os.environ.get('T3_TOKEN')}]), file=log)\n"
             "state_path = pathlib.Path(os.environ['T3MCP_TEST_STATE'])\n"
             "state = json.loads(state_path.read_text()) if state_path.exists() else {'profiles': []}\n"
             "if args == ['--credential-store', 'file', '--json', 'auth', 'status']:\n"
             "    exit_code = state.get('status_exit_code', 0)\n"
-            "    profiles = [p for p in state['profiles'] if p['name'] in cfg_servers]\n"
+            "    profiles = [p for p in state['profiles'] if creds_ok and p['name'] in cfg_servers]\n"
             "    print(json.dumps({'data': {'profiles': profiles}, 'exitCode': exit_code}))\n"
             "    sys.exit(exit_code)\n"
             "if 'pair' in args:\n"
@@ -111,7 +113,7 @@ class T3McpLocalTests(unittest.TestCase):
         )
         server.chmod(0o755)
 
-    def run_cmd(self, *args, **extra_env):
+    def run_cmd(self, *args, cwd=None, **extra_env):
         # Simulate t3 serve's PATH without ~/.local/bin.
         env = dict(self.env, **extra_env)
         return subprocess.run(
@@ -120,6 +122,7 @@ class T3McpLocalTests(unittest.TestCase):
             text=True,
             timeout=10,
             env=env,
+            cwd=cwd,
         )
 
     def calls(self):
@@ -214,11 +217,38 @@ class T3McpLocalTests(unittest.TestCase):
                 },
             ],
         }))
-        result = self.run_cmd("--pair")
+        result = self.run_cmd(
+            "--pair",
+            T3_SERVER_URL="https://slow.example",
+            T3_TOKEN="unrelated-token",
+        )
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(len(self.calls()), 1)
         self.assertEqual(self.calls()[0][:6], ["t3c", "--credential-store", "file", "--json", "auth", "status"])
-        self.assertEqual(self.calls()[0][6]["servers"], ["t3mcp-local-3773"])
+        meta = self.calls()[0][6]
+        self.assertEqual(meta["servers"], ["t3mcp-local-3773"])
+        self.assertTrue(meta["creds_ok"])
+        self.assertIsNone(meta["t3_server_url"])
+        self.assertIsNone(meta["t3_token"])
+
+    def test_pair_supports_relative_t3c_config_home(self):
+        rel_dir = self.root / "client"
+        (rel_dir / "credentials").mkdir(parents=True)
+        (rel_dir / "config.json").write_text(
+            json.dumps({"servers": {"t3mcp-local-3773": {"url": "http://127.0.0.1:3773"}}})
+        )
+        self.state.write_text(json.dumps({
+            "profiles": [{
+                "name": "t3mcp-local-3773",
+                "url": "http://127.0.0.1:3773",
+                "authenticated": True,
+                "scopes": REQUIRED_SCOPES,
+            }],
+        }))
+        result = self.run_cmd("--pair", cwd=self.root, T3C_CONFIG_HOME="client")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(len(self.calls()), 1)
+        self.assertTrue(self.calls()[0][6]["creds_ok"])
 
     def test_launch_pairs_lazily_without_polluting_stdout_and_skips_repair_when_ready(self):
         result = self.run_cmd()

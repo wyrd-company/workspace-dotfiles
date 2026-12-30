@@ -107,13 +107,13 @@ def profile_is_ready(profile, port):
         return False
     if not shutil.which("t3c"):
         return False
-    credentials_dir = t3c_config_dir() / "credentials"
+    credentials_dir = (t3c_config_dir() / "credentials").resolve()
     if not credentials_dir.is_dir():
         return False
     try:
         # Probe only the dedicated local profile on the file credential store so
-        # slow/unreachable peers or a user-configured Vault store cannot block or
-        # invalidate the local MCP pairing.
+        # slow/unreachable peers, inherited server overrides, or a user-configured
+        # Vault store cannot block or invalidate the local MCP pairing.
         with tempfile.TemporaryDirectory(prefix="t3mcp-probe-") as probe_dir:
             probe_path = Path(probe_dir)
             (probe_path / "config.json").write_text(
@@ -122,6 +122,8 @@ def profile_is_ready(profile, port):
             )
             (probe_path / "credentials").symlink_to(credentials_dir, target_is_directory=True)
             env = dict(os.environ, T3C_CONFIG_HOME=probe_dir)
+            env.pop("T3_SERVER_URL", None)
+            env.pop("T3_TOKEN", None)
             result = subprocess.run(
                 ["t3c", "--credential-store", "file", "--json", "auth", "status"],
                 text=True,
