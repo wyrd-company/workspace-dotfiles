@@ -43,32 +43,37 @@ if [ "${1:-}" = --as-user ]; then
       name_matches=()
       for f in "$operators_dir"/*; do
         [ -r "$f" ] || continue
-        match_kind=$(
+        match_flags=$(
+          unset OP_NAME "${!OP_EMAIL_@}"
           # shellcheck source=/dev/null
           . "$f"
+          matched_email=0
           for var in "${!OP_EMAIL_@}"; do
             if [ "${!var,,}" = "$id_email" ]; then
-              echo email
-              exit 0
+              matched_email=1
+              break
             fi
           done
+          matched_name=0
           if [ -n "${OP_NAME:-}" ] && [ "${OP_NAME,,}" = "${id_name,,}" ]; then
-            echo name
+            matched_name=1
           fi
+          printf '%d %d\n' "$matched_email" "$matched_name"
         )
-        case "$match_kind" in
-          email) email_matches+=("$f") ;;
-          name) name_matches+=("$f") ;;
-        esac
+        read -r matched_email matched_name <<<"$match_flags"
+        [ "$matched_email" -eq 1 ] && email_matches+=("$f")
+        [ "$matched_name" -eq 1 ] && name_matches+=("$f")
       done
       if [ "${#email_matches[@]}" -eq 1 ]; then
-        op_file="${email_matches[0]}"
+        candidate="${email_matches[0]}"
+        for nf in "${name_matches[@]}"; do
+          if [ "$nf" != "$candidate" ]; then
+            echo "gh-shim: '$who' conflicts across operators in $operators_dir." >&2
+            exit 1
+          fi
+        done
+        op_file="$candidate"
       elif [ "${#email_matches[@]}" -gt 1 ]; then
-        echo "gh-shim: more than one operator matches '$who' in $operators_dir." >&2
-        exit 1
-      elif [ "${#name_matches[@]}" -eq 1 ]; then
-        op_file="${name_matches[0]}"
-      elif [ "${#name_matches[@]}" -gt 1 ]; then
         echo "gh-shim: more than one operator matches '$who' in $operators_dir." >&2
         exit 1
       fi
@@ -78,6 +83,7 @@ if [ "${1:-}" = --as-user ]; then
       exit 1
     fi
     handle=$(basename "$op_file")
+    unset OP_GITHUB_LOGIN OP_NAME "${!OP_EMAIL_@}"
     # shellcheck source=/dev/null
     . "$op_file"
     if [ -z "${OP_GITHUB_LOGIN:-}" ]; then

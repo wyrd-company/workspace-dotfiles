@@ -146,7 +146,7 @@ class GhShimTests(unittest.TestCase):
         lines = self.run_shim("auth", "status", "-h", "acme.ghe.com", ANTIGRAVITY_AGENT="1")
         self.assertEqual(lines[0], "vault-agent-app-token --hostname acme.ghe.com")
 
-    def as_user(self, *args, thread):
+    def as_user(self, *args, thread, extra_env=None):
         """Run `gh --as-user` where Grace is signed in, Ada is not, and the active account is someone else's."""
         root = Path(self.temp.name)
         (root / "bin/gh").write_text("""#!/bin/sh
@@ -177,6 +177,8 @@ echo "$*: ${GH_TOKEN:-the active account}${GH_CONFIG_DIR:+ on $DBUS_SESSION_BUS_
             'OP_EMAIL_WORK="grace@work.example.test"\n'
         )
         env = dict(self.env, HOME=str(root), T3CODE_THREAD_ID=thread, CLAUDECODE="1", GH_TOKEN="app-token")
+        if extra_env:
+            env.update(extra_env)
         return subprocess.run(["bash", str(SHIM), "--as-user", *args], env=env, capture_output=True, text=True)
 
     def test_as_user_in_a_thread_is_the_operator_the_thread_works_for(self):
@@ -186,32 +188,43 @@ echo "$*: ${GH_TOKEN:-the active account}${GH_CONFIG_DIR:+ on $DBUS_SESSION_BUS_
     def test_as_user_resolves_git_identity_name_and_email(self):
         for identity in (
             "Grace Hopper <grace@example.test>",
-            "Grace Hopper <GRACE@WORK.EXAMPLE.TEST>",
-            "Grace Hopper <other@example.test>",
+            "G. Hopper <GRACE@WORK.EXAMPLE.TEST>",
         ):
             with self.subTest(identity=identity):
                 result = self.as_user("api", "user", thread=identity)
                 self.assertEqual((result.returncode, result.stdout, result.stderr), (0, "api user: grace-token\n", ""))
 
-    def test_as_user_stops_when_git_identity_matches_no_operator_or_is_ambiguous(self):
-        result = self.as_user("api", "user", thread="Unknown Person <nobody@example.test>")
-        self.assertEqual((result.returncode, result.stdout), (1, ""))
-        self.assertIn("no operator file", result.stderr)
-
-        operators = Path(self.temp.name) / ".config/git/operators"
-        (operators / "grace2").write_text(
-            'OP_NAME="Grace Hopper"\n'
-            'OP_GITHUB_LOGIN="Grace2"\n'
-            'OP_EMAIL_DEFAULT="grace@example.test"\n'
-        )
-        for identity in (
-            "Grace Hopper <grace@example.test>",
-            "Grace Hopper <other@example.test>",
+    def test_as_user_stops_when_git_identity_is_unknown_conflicting_ambiguous_or_missing_login(self):
+        for identity, expected_err in (
+            ("Unknown Person <nobody@example.test>", "no operator file"),
+            ("Grace Hopper <other@example.test>", "no operator file"),
+            ("Ada Lovelace <grace@example.test>", "conflicts across operators"),
         ):
             with self.subTest(identity=identity):
                 result = self.as_user("api", "user", thread=identity)
                 self.assertEqual((result.returncode, result.stdout), (1, ""))
-                self.assertIn("more than one operator matches", result.stderr)
+                self.assertIn(expected_err, result.stderr)
+
+        operators = Path(self.temp.name) / ".config/git/operators"
+        (operators / "nologin").write_text(
+            'OP_NAME="No Login"\n'
+            'OP_EMAIL_DEFAULT="nologin@example.test"\n'
+        )
+        result = self.as_user(
+            "api", "user", thread="No Login <nologin@example.test>",
+            extra_env={"OP_GITHUB_LOGIN": "GraceH"},
+        )
+        self.assertEqual((result.returncode, result.stdout), (1, ""))
+        self.assertIn("has no OP_GITHUB_LOGIN", result.stderr)
+
+        (operators / "grace2").write_text(
+            'OP_NAME="Grace Two"\n'
+            'OP_GITHUB_LOGIN="Grace2"\n'
+            'OP_EMAIL_DEFAULT="grace@example.test"\n'
+        )
+        result = self.as_user("api", "user", thread="Grace Hopper <grace@example.test>")
+        self.assertEqual((result.returncode, result.stdout), (1, ""))
+        self.assertIn("more than one operator matches", result.stderr)
 
     def test_as_user_never_falls_back_to_another_person_s_account(self):
         result = self.as_user("api", "user", thread="ada")
