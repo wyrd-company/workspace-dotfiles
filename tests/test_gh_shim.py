@@ -160,7 +160,7 @@ echo "$*: ${GH_TOKEN:-the active account}${GH_CONFIG_DIR:+ on $DBUS_SESSION_BUS_
 """)
         git = root / "bin/git"
         git.write_text("""#!/bin/sh
-[ "$*" = "operator show" ] && [ "$T3CODE_THREAD_ID" != unregistered ] && echo "$T3CODE_THREAD_ID"
+[ "$*" = "operator show --in-person" ] && [ "$T3CODE_THREAD_ID" != unregistered ] && echo "$T3CODE_THREAD_ID"
 """)
         git.chmod(0o755)
         operators = root / ".config/git/operators"

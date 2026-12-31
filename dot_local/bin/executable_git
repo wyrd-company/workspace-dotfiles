@@ -5,9 +5,10 @@
 #   1. OPERATOR set: an explicit identity. `git <handle>` (git-as) sets it to a handle;
 #      set it to `automation` to use the organisation's App. Inside a T3 thread it must match the
 #      registered operator, and `automation` is refused.
-#   2. T3CODE_THREAD_ID set and registered with `git operator set`: that operator.
-#   3. No operator, but the thread holds a Kynes token (`git operator set --token`): the bot of the
-#      thread's agent, in the repositories of the GitHub owner the token's `commit-as-bot` grant names.
+#   2. T3CODE_THREAD_ID set and registered with `git operator set`: that operator. When an agent registered
+#      its own thread with a Kynes token (`git operator set --token`), only for as long as that token counts.
+#   3. No operator, but the thread holds a Kynes token that grants `commit-as-bot`: the bot of the
+#      thread's agent, in the repositories of the GitHub owner that the grant names.
 #   4. Neither: commit creation and pushes stop, in terminals as well as T3 threads.
 #      Everything else (including fetch, clone and tags) passes through.
 # T3 Code's server can write snapshot objects with its own identity through `commit-tree`.
@@ -435,17 +436,34 @@ t3_server_snapshot() {
   [[ "$parent_mode" = serve || "$parent_mode" = __process-launcher ]]
 }
 
-registered=""
+registered="" registered_token=""
 if [ -n "${T3CODE_THREAD_ID:-}" ] && [ -r "$(thread_file "$registry_dir" "$T3CODE_THREAD_ID")" ]; then
-  read -r registered <"$(thread_file "$registry_dir" "$T3CODE_THREAD_ID")" || true
+  { read -r registered; read -r registered_token; } <"$(thread_file "$registry_dir" "$T3CODE_THREAD_ID")" || true
 fi
+
+# Stop unless the token that registered this thread's operator still counts. --no-offline, as in run_as_bot.
+check_operator_token() {
+  local status
+  KYNES_TOKEN=$registered_token kynes verify --no-offline --as "t3-thread:$T3CODE_THREAD_ID" --grant "operator=$registered" >/dev/null
+  status=$?
+  [ "$status" -ne 0 ] || return 0
+  if [ "$status" -eq 3 ]; then
+    echo "git: Kynes did not answer, so Git cannot tell whether this thread may still commit and push as operator $registered. Try again in a moment." >&2
+  else
+    echo "git: this thread's Kynes token does not let it commit or push as operator $registered any more." >&2
+    echo "     Ask whoever gave it to you for a new one, then run: KYNES_TOKEN='<token>' git operator set --token" >&2
+    echo "     Or ask the user which operator they are, then run: git operator set <handle>" >&2
+  fi
+  exit 1
+}
 
 known_operators() { ls "$operators_dir" 2>/dev/null | tr '\n' ' '; }
 
 ask_message() {
   if [ -n "${T3CODE_THREAD_ID:-}" ]; then
     echo "git: no operator is registered for this thread ($T3CODE_THREAD_ID)." >&2
-    echo "     Ask the user which operator they are, then run: git operator set <handle>" >&2
+    echo "     With a Kynes token that grants operator=<handle>, register yourself: KYNES_TOKEN='<token>' git operator set --token" >&2
+    echo "     Otherwise ask the user which operator they are, then run: git operator set <handle>" >&2
     echo "     A thread started by another agent in the same workspace copies that thread's operator: git operator set --from <thread-id>" >&2
   else
     echo "git: '$sub' requires an operator. Run: git <handle> $sub ..." >&2
@@ -492,6 +510,11 @@ if [ -z "$operator" ]; then
     export GIT_COMMITTER_NAME="" GIT_COMMITTER_EMAIL=""
   fi
   exec "$real_git" "${prefix[@]}" "${invocation_args[@]}"
+fi
+
+# Git starts the merges and rebases of a submodule update itself, by its configuration
+if [ -n "$registered_token" ] && { needs_identity || { [ "$sub" = submodule ] && ! $submodule_foreach; }; }; then
+  check_operator_token
 fi
 
 conf="$operators_dir/$operator"

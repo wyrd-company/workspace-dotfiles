@@ -32,7 +32,7 @@ if [ "${1:-}" = --as-user ]; then
   unset GH_TOKEN GITHUB_TOKEN GH_ENTERPRISE_TOKEN GITHUB_ENTERPRISE_TOKEN
   if [ -n "${T3CODE_THREAD_ID:-}" ]; then
     operators_dir="$HOME/.config/git/operators"
-    who=$(git operator show) || exit 1
+    who=$(git operator show --in-person) || exit 1  # a Kynes token lets a thread commit as them, not use their account
     op_file=""
     if [[ "$who" != */* ]] && [ -r "$operators_dir/$who" ]; then
       op_file="$operators_dir/$who"

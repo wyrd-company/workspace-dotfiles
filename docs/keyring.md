@@ -56,6 +56,6 @@ gh auth status
 - Take the kind of login that `gh` offers by default. One made with `--no-expiring`, or by a `gh` older than 2.108.0, stays in its workspace.
 - A login made before the workspace had your operator policy also stays there. Sign in again after the apply.
 
-Where two operators share a workspace, `gh auth switch --user <name>` chooses whose account every terminal there uses. `gh` refuses to switch while the active account is signed out: sign in with `gh auth login` instead. In a T3 thread, `gh --as-user` uses the account of the operator the thread works for, whichever is active. It stops when the thread has no operator or the operator is not signed in, and it cannot change who is signed in.
+Where two operators share a workspace, `gh auth switch --user <name>` chooses whose account every terminal there uses. `gh` refuses to switch while the active account is signed out: sign in with `gh auth login` instead. In a T3 thread, `gh --as-user` uses the account of the operator the thread works for, whichever is active. It stops when the thread has no operator, when a Kynes token registered the operator (`git operator set --token`), as that does not cover their account, or when the operator is not signed in, and it cannot change who is signed in.
 
 `gh auth logout` signs out in every workspace. See [Share a GitHub login](https://wyrd.foo/docs/vault-keyring/share-a-github-login) for how to check that, and [Keep Docker logins](https://wyrd.foo/docs/vault-keyring/keep-docker-logins) to use the keyring with Docker, which needs a setting of its own.

@@ -17,7 +17,7 @@ Only the default path is supported. Where `KYNES_CONFIG` or `XDG_CONFIG_HOME` is
 
 ## Upgrade first, configure second
 
-A kynes older than 0.3.0 refuses a `client.yml` that holds `ssh-identity`. Every command that reads the file then fails, even `kynes verify`, which `git` runs for a thread that commits as its bot. So each apply works in this order:
+A kynes older than 0.3.0 refuses a `client.yml` that holds `ssh-identity`. Every command that reads the file then fails, even `kynes verify`, which `git` runs for a thread that a token registered. So each apply works in this order:
 
 1. `run_onchange_after_brew-minimum-versions.sh.tmpl` upgrades kynes to the `minimum_version` in the tool manifest. When it cannot, the apply stops here and the old kynes keeps working without the file.
 2. `run_after_kynes-client.sh.tmpl` has the installed kynes validate that exact file, and only then puts it in place.

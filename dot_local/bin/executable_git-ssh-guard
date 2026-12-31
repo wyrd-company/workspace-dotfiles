@@ -22,7 +22,8 @@ if [ -n "$T3CODE_THREAD_ID" ] && [ -n "$KIROSHI_GIT_SHIM_DEPTH" ]; then
   exit 1
 elif [ -n "$T3CODE_THREAD_ID" ]; then
   echo "git: SSH push requires an operator; none is registered for this thread ($T3CODE_THREAD_ID)." >&2
-  echo "     Ask the user which operator they are, then run: git operator set <handle>" >&2
+  echo "     With a Kynes token that grants operator=<handle>, register yourself: KYNES_TOKEN='<token>' git operator set --token" >&2
+  echo "     Otherwise ask the user which operator they are, then run: git operator set <handle>" >&2
 else
   echo "git: SSH push requires an operator. Run: git <handle> push ..." >&2
 fi
