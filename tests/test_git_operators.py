@@ -98,6 +98,7 @@ class GitOperatorTests(unittest.TestCase):
             '#!/bin/sh\n'
             'while [ "${file+x}" != x ] && case "$*" in *--token-file*) ;; *) false ;; esac; do\n'
             '  file=$(printf "%s" "$*" | sed "s/.*--token-file \\([^ ]*\\).*/\\1/"); KYNES_TOKEN=$(cat "$file"); done\n'
+            'KYNES_TOKEN=$(echo $KYNES_TOKEN)\n'  # Kynes takes white space around a token
             '[ -z "${KYNES_LOG:-}" ] || echo "$KYNES_TOKEN $*" >>"$KYNES_LOG"\n'
             '[ "${AWAY:-}" != yes ] || { echo "error: the service did not answer" >&2; exit 3; }\n'
             'signer=${SIGNER-person}\n'
@@ -798,6 +799,63 @@ class GitOperatorTests(unittest.TestCase):
         self.assertEqual(self.run_git("rev-parse", "HEAD").stdout, before)
         self.run_git("commit", "--allow-empty", "-qm", "Kynes is back", thread=True, check=True)
 
+    def test_white_space_around_a_token_does_not_hide_it_from_the_checks(self):
+        kept = self.home / ".local/state/git-operators/threads/test-thread"
+        for token in ("\noperator", " operator\n\n", "\r\n\toperator"):
+            with self.subTest(token=token):
+                self.set_token(token)
+                self.assertEqual(kept.read_text(), "person\noperator\n")
+                refused = self.assert_requires_operator("commit", "--allow-empty", "-m", "x", thread=True, settings={"REVOKED": "yes"})
+                self.assertIn("any more", refused.stderr)
+                kept.unlink()
+        for token in ("operator\noperator", "operator x", "\n"):
+            with self.subTest(token=token):
+                self.assertEqual(self.set_token(token, check=False).returncode, 2)
+                self.assertFalse(kept.exists())
+
+    def test_what_git_runs_without_the_shim_has_the_operator_only_while_the_token_counts(self):
+        """Git puts its own programs first for an external command, so its commits and pushes come past no check."""
+        external = self.bin / "git-outside"
+        external.write_text(f'#!/bin/sh\necho "operator=$OPERATOR ssh=$GIT_SSH_COMMAND"\n{shlex.quote(REAL_GIT)} commit --allow-empty -qm outside\n')
+        external.chmod(0o755)
+        self.set_token("operator")
+        for settings, operator, name in (({}, False, "Selected Person"), ({"REVOKED": "yes"}, False, "Stale Person"),
+                                         ({"REVOKED": "yes"}, True, "Stale Person"), ({"AWAY": "yes"}, True, "Stale Person")):
+            with self.subTest(settings=settings, operator=operator):
+                told = self.run_git("outside", thread=True, operator=operator, settings=settings, check=True).stdout
+                self.assertIn(name, self.last_commit().split("|")[1])
+                self.assertEqual("person" in told, not settings)
+        self.run_git("tag", "-a", "signed", "-m", "x", thread=True, check=True)
+        self.assertIn("Selected Person", self.run_git("cat-file", "tag", "signed", check=True).stdout)
+        guarded = self.run_git("fetch", "git@example.test:repo", thread=True, operator=True, settings={"GIT_TRACE": "1"})
+        self.assertNotIn("person.pub", guarded.stderr)
+        self.set_token("operator-renewed", {"KYNES_LOG": str(self.root / "asked")})
+
+    def test_reading_submodules_asks_nobody(self):
+        self.set_token("operator")
+        for command in (("submodule", "status"), ("submodule", "summary"), ("submodule",)):
+            self.run_git(*command, thread=True, settings={"REVOKED": "yes"}, check=True)
+        self.assert_requires_operator("submodule", "--quiet", "update", thread=True, settings={"REVOKED": "yes"})
+
+    def test_a_message_from_a_bots_thread_leaves_the_operator_of_a_token(self):
+        self.set_token()
+        child = {"T3CODE_THREAD_ID": "child-thread"}
+        self.run_git("operator", "set", "--token", settings={**child, "KYNES_TOKEN": "operator"}, check=True)
+        self.assertIn("already commits as person", self.run_git("operator", "set", "--from", "test-thread", settings=child, check=True).stdout)
+        self.assertEqual(self.run_git("operator", "show", settings=child, check=True).stdout, "person\n")
+
+    def test_kynes_that_comes_back_does_not_turn_the_operator_into_the_bot(self):
+        kynes = self.bin / "kynes"
+        kynes.rename(self.bin / "kynes-back")
+        kynes.write_text(f'#!/bin/sh\n[ -e {self.root}/tried ] || {{ : >{self.root}/tried; exit 3; }}\nexec {self.bin}/kynes-back "$@"\n')
+        kynes.chmod(0o755)
+        refused = self.set_token("both", check=False)
+        self.assertEqual(refused.returncode, 1)
+        self.assertIn("Kynes did not answer", refused.stderr)
+        self.assertNotEqual(self.run_git("operator", "bot", thread=True).returncode, 0)
+        self.set_token("both")
+        self.assertEqual(self.run_git("operator", "show", thread=True).stdout, "person\n")
+
     def test_a_new_token_renews_and_a_person_replaces_the_operator_of_a_token(self):
         kept = self.home / ".local/state/git-operators/threads/test-thread"
         self.set_token("operator")
@@ -909,8 +967,18 @@ class GitOperatorTests(unittest.TestCase):
         command.write_text("#!/bin/sh\n[ \"$1\" != --help ] || { echo 'kiroshi-git-identity register'; exit; }\nexit 1\n")
         self.assertEqual(self.behind_helper("operator", "set", "--token", settings={"KYNES_TOKEN": "operator"}).returncode, 1)
         self.behind_helper("commit", "--allow-empty", "-qm", "still the bot", check=True)
-        self.assertIn("agent[bot]", self.last_commit())
         records = self.home / ".local/state/kiroshi-git-identity/threads"
+        fails = command.read_text()
+        self.give_identity("chosen")  # what the person chooses while the token is checked
+        command.write_text(fails.replace("exit 1", f"mv {records}/chosen.json {records}/test-thread.json; exit 1"))
+        self.behind_helper("operator", "set", "--token", settings={"KYNES_TOKEN": "operator"})
+        self.assertIn("Kiroshi Person", self.behind_helper("operator", "show", check=True).stdout)
+        (records / "test-thread.json").unlink()
+        self.behind_helper("operator", "set", "--token", settings={"KYNES_TOKEN": "good"}, check=True)
+        command.write_text(fails.replace("exit 1", "kill -TERM $PPID; sleep 0.2; exit 1"))
+        self.behind_helper("operator", "set", "--token", settings={"KYNES_TOKEN": "operator"})
+        self.behind_helper("commit", "--allow-empty", "-qm", "still the bot", check=True)
+        self.assertIn("agent[bot]", self.last_commit())
         self.assertEqual([path.name for path in records.iterdir()], ["test-thread.json"])
 
     def test_a_git_identity_without_register_needs_a_person_or_leaves_the_bot(self):

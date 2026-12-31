@@ -441,10 +441,14 @@ if [ -n "${T3CODE_THREAD_ID:-}" ] && [ -r "$(thread_file "$registry_dir" "$T3COD
   { read -r registered; read -r registered_token; } <"$(thread_file "$registry_dir" "$T3CODE_THREAD_ID")" || true
 fi
 
-# Stop unless the token that registered this thread's operator still counts. --no-offline, as in run_as_bot.
-check_operator_token() {
-  local status
+# Whether the token that registered this thread's operator still counts. --no-offline, as in run_as_bot.
+ask_kynes() {
   KYNES_TOKEN=$registered_token kynes verify --no-offline --as "t3-thread:$T3CODE_THREAD_ID" --grant "operator=$registered" >/dev/null
+}
+
+check_operator_token() { # stop unless it does
+  local status
+  ask_kynes
   status=$?
   [ "$status" -ne 0 ] || return 0
   if [ "$status" -eq 3 ]; then
@@ -503,6 +507,33 @@ elif needs_identity && ! t3_server_snapshot; then
   exit 1
 fi
 
+# Git starts the merges and rebases of a submodule update itself, by its configuration
+updates_submodules() {
+  local arg
+  [ "$sub" = submodule ] || return 1
+  for arg in "${command_args[@]:1}"; do
+    case "$arg" in -q|--quiet) ;; update) return 0 ;; *) return 1 ;; esac
+  done
+  return 1
+}
+
+# An operator who came with a token has a name and a key here only after Kynes said that the token counts. Git finds
+# its own git for the commands of an external one, such as subtree, so what those get is not checked again: it is asked
+# before them, and without a yes they run as in a thread without an operator, like all that needs none.
+if [ -n "$registered_token" ]; then
+  if needs_identity || updates_submodules; then
+    check_operator_token
+  else
+    case "$sub:"$'\n'"$builtins"$'\n' in
+      operator:*|submodule:*) operator="" ;;  # `git operator` renews a token that has ended
+      tag:*) ask_kynes 2>/dev/null || operator="" ;;
+      *$'\n'"$sub"$'\n'*) operator="" ;;
+      *) ask_kynes 2>/dev/null || operator="" ;;
+    esac
+    [ -n "$operator" ] || unset OPERATOR  # git-ssh-guard takes it for a checked one
+  fi
+fi
+
 if [ -z "$operator" ]; then
   # Config can select a commit-producing submodule update strategy without a command-line
   # --merge/--rebase. Prevent an internal update from falling back to the global committer.
@@ -510,11 +541,6 @@ if [ -z "$operator" ]; then
     export GIT_COMMITTER_NAME="" GIT_COMMITTER_EMAIL=""
   fi
   exec "$real_git" "${prefix[@]}" "${invocation_args[@]}"
-fi
-
-# Git starts the merges and rebases of a submodule update itself, by its configuration
-if [ -n "$registered_token" ] && { needs_identity || { [ "$sub" = submodule ] && ! $submodule_foreach; }; }; then
-  check_operator_token
 fi
 
 conf="$operators_dir/$operator"

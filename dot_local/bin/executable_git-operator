@@ -126,18 +126,17 @@ own_grant() { # print the value of the commit-as-bot grant for this workspace's 
 }
 
 register_with_plugin() { # have Git Identity register the operator of the token in KYNES_TOKEN; it says who, or why not
-  local record aside=""
+  local record
   record=$(identity_file "$T3CODE_THREAD_ID")
   # Git Identity keeps an identity it did not get from a token, and cannot tell that a bot's record is set_bot's own
   if is_bot; then
-    aside=$(mktemp "$identity_dir/.tmp.XXXXXX")
-    mv -f "$record" "$aside"
+    bot_aside=$(mktemp "$identity_dir/.tmp.XXXXXX")
+    bot_record=$record
+    # However this ends, the bot is back unless the thread has got an identity meanwhile: a link replaces nothing
+    trap 'ln "$bot_aside" "$bot_record" 2>/dev/null || true; rm -f "$bot_aside"' EXIT
+    mv -f "$record" "$bot_aside"
   fi
-  if ! kiroshi-git-identity register; then  # beside the helper, which is on PATH
-    [ -z "$aside" ] || mv -f "$aside" "$record"
-    exit 1
-  fi
-  [ -z "$aside" ] || rm -f "$aside"
+  kiroshi-git-identity register || exit 1  # beside the helper, which is on PATH
 }
 
 register_with_token() { # register_with_token <signer>: keep the token in KYNES_TOKEN with the operator who signed it
@@ -167,9 +166,23 @@ register_with_token() { # register_with_token <signer>: keep the token in KYNES_
 }
 
 set_token() { # register this thread with the Kynes token in KYNES_TOKEN, as what the token grants
-  local says signer commands
-  [ -n "${KYNES_TOKEN:-}" ] || { echo "git operator: put the token in KYNES_TOKEN" >&2; exit 2; }
-  says=$(kynes verify --no-offline --json 2>/dev/null) || says='{}'  # set_bot says what is wrong with it
+  local says signer commands status=0
+  # Kynes takes a token with white space around it, and the file that keeps the token has one on a line
+  KYNES_TOKEN=${KYNES_TOKEN:-}
+  KYNES_TOKEN=${KYNES_TOKEN#"${KYNES_TOKEN%%[![:space:]]*}"}
+  KYNES_TOKEN=${KYNES_TOKEN%"${KYNES_TOKEN##*[![:space:]]}"}
+  export KYNES_TOKEN
+  [ -n "$KYNES_TOKEN" ] || { echo "git operator: put the token in KYNES_TOKEN" >&2; exit 2; }
+  if [[ "$KYNES_TOKEN" = *[[:space:]]* ]]; then
+    echo "git operator: KYNES_TOKEN has a space or a line break inside, so it is not one token, and it was not kept." >&2
+    exit 2
+  fi
+  says=$(kynes verify --no-offline --json 2>/dev/null) || status=$?
+  if [ "$status" -eq 3 ]; then
+    echo "git operator: Kynes did not answer, so the token was not kept. Try again in a moment." >&2
+    exit 1
+  fi
+  [ "$status" -eq 0 ] || says='{}'  # set_bot says what is wrong with it
   signer=$(jq -r '.operator // empty' <<<"$says")
   # Only an operator can say that somebody works for them
   if ! jq -e --arg signer "$signer" 'any(.grants[]?; .name == "operator" and .value == $signer)' <<<"$says" >/dev/null; then
@@ -333,7 +346,7 @@ case "$cmd" in
     done
     if [ -n "$source_thread" ] && [ -z "$handle" ] && is_bot "$source_thread"; then
       # A person's thread that a bot's thread sends a message stays that person's
-      current=${behind_helper:+$(identity "$T3CODE_THREAD_ID")}
+      if [ -n "$behind_helper" ]; then current=$(identity "$T3CODE_THREAD_ID"); else current=$(lookup "$T3CODE_THREAD_ID"); fi
       if [ -n "$current" ] && ! is_bot; then
         echo "This thread already commits as $current."
         exit 0
