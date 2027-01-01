@@ -466,16 +466,14 @@ ask_kynes() {
 }
 
 run_as_claimed() { # after the token has ended, run as whoever claimed the thread in T3 Code, or return when nobody has
+  # A command that began as the operator does not go on as somebody else, who would become the author of what it replays
+  if [ "${WYRD_GIT_BY_TOKEN:-}" = "$T3CODE_THREAD_ID" ]; then
+    echo "git: the token ended while Git was running. Run the command again, or go on with the one it names, such as git rebase --continue." >&2
+    return 0
+  fi
   [ -n "$helper" ] && [ -e "$(identity_file "$T3CODE_THREAD_ID")" ] || return 0
   echo "git: the Kynes token of operator $registered does not count any more, so the identity chosen in T3 Code does." >&2
-  # The helper would take the author of a commit that a rebase replays for a stale one. `git rebase --continue` keeps it.
-  if $started_by_git && [ -n "${GIT_AUTHOR_NAME:-}" ] && [ -d "$(query_git "${prefix[@]}" rev-parse --git-path rebase-merge)" ]; then
-    echo "git: it ended during this rebase. Go on with: git rebase --continue" >&2
-    exit 1
-  fi
-  # A Git command of the operator can have started this one and passed on their name and key
-  unset OPERATOR GIT_COMMITTER_NAME GIT_COMMITTER_EMAIL GIT_SSH_COMMAND
-  args=(-c "core.sshCommand=$self_dir/git-ssh-guard" "${args[@]}")
+  unset OPERATOR
   run_helper
 }
 
@@ -565,6 +563,14 @@ if [ -n "$registered_token" ]; then
     # The token can end while this runs. Git looks for the git of a hook or of `rebase --exec` in its own directory
     # first, so name this one as that, and each comes back here to be checked.
     WYRD_GIT_EXEC_PATH=$(query_git "${prefix[@]}" --exec-path) || exit
+    if [[ "$WYRD_GIT_EXEC_PATH" != /* ]]; then  # from where the command runs
+      dir=.
+      for ((j = 0; j < ${#prefix[@]}; j++)); do
+        [ "${prefix[$j]}" = -C ] || continue
+        case "${prefix[$((j + 1))]:-}" in /*) dir=${prefix[$((j + 1))]} ;; *) dir+=/${prefix[$((j + 1))]:-} ;; esac
+      done
+      WYRD_GIT_EXEC_PATH=$(cd -- "$dir" && pwd)/$WYRD_GIT_EXEC_PATH
+    fi
     export WYRD_GIT_EXEC_PATH PATH="$WYRD_GIT_EXEC_PATH:$PATH"
     exec_path=(--exec-path="$self_dir")
   else
@@ -596,6 +602,7 @@ find_owner
 owner_var=OP_EMAIL_$(printf '%s' "$owner" | tr 'a-z-' 'A-Z_')
 email=${!owner_var:-$OP_EMAIL_DEFAULT}
 
+if [ -n "$registered_token" ]; then export WYRD_GIT_BY_TOKEN=$T3CODE_THREAD_ID; fi
 export OPERATOR=$operator  # read by git-ssh-guard and by nested Git calls (hooks)
 # A stale environment must not replace the selected committer or SSH key. Git preserves the
 # original author for cherry-picks/rebases, and an explicit --author still works.

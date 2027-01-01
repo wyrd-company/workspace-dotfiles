@@ -998,7 +998,7 @@ class GitOperatorTests(unittest.TestCase):
         self.assertIn("|Kiroshi Person", self.last_commit())
         self.assertIn("Kiroshi Person", self.behind_helper("operator", "show", check=True).stdout)
 
-    def test_a_token_that_ends_while_git_runs_stops_or_changes_the_commands_it_starts(self):
+    def test_a_token_that_ends_while_git_runs_stops_the_commands_it_starts(self):
         self.behind_helper("operator", "set", "--token", settings={"KYNES_TOKEN": "operator"}, check=True)
         hook = self.repo / ".git/hooks/post-commit"
         ssh = "git push git@example.test:repo HEAD 2>&1"
@@ -1007,7 +1007,7 @@ class GitOperatorTests(unittest.TestCase):
                 self.give_identity()
             for ended in ("", "REVOKED=yes "):
                 with self.subTest(claimed=claimed, ended=ended):
-                    who = "Selected Person" if not ended else "Kiroshi Person" if claimed else None
+                    who = None if ended else "Selected Person"  # also with a claim, which is for the next command
                     script = (f'{ended}git commit --allow-empty --no-verify -qm nested\n{ended}git push -q {shlex.quote(str(self.remote))} HEAD:refs/heads/nested\n'
                               f'GIT_TRACE=1 {ended}{ssh}\ngit --exec-path\nexit 0\n')
                     for start in ("hook", "exec"):
@@ -1062,7 +1062,7 @@ class GitOperatorTests(unittest.TestCase):
                         kynes.write_text(whole.replace("#!/bin/sh\n", f"#!/bin/sh\n[ ! -e {asked} ] || REVOKED=yes; : >{asked}\n", 1))
                         stopped = run("rebase", "--continue", settings=thread)
                         self.assertNotEqual(stopped.returncode, 0)
-                        self.assertIn("Go on with: git rebase --continue", stopped.stderr)
+                        self.assertIn("git rebase --continue", stopped.stderr)
                         kynes.write_text(whole)
                     run("rebase", "--continue", settings={**thread, **ended}, check=True)
                     committer = "Kiroshi Person" if ended else "Selected Person"
@@ -1071,13 +1071,36 @@ class GitOperatorTests(unittest.TestCase):
 
     def test_a_token_leaves_the_folder_that_the_caller_names_for_gits_programs(self):
         self.set_token("operator")
-        folder = self.root / "programs"
+        folder = self.repo / "programs"
         folder.mkdir()
         helper = folder / "git-remote-odd"
         helper.write_text("#!/bin/sh\necho found-the-helper >&2\nexit 1\n")
         helper.chmod(0o755)
-        self.assertIn("found-the-helper", self.run_git(f"--exec-path={folder}", "push", "odd::x", "HEAD", thread=True,
-                                                          settings={"GIT_ALLOW_PROTOCOL": "odd"}).stderr)
+        (self.repo / "sub/deep").mkdir(parents=True)
+        for where in ((f"--exec-path={folder}",), ("--exec-path=programs",), ("-C", "sub", "--exec-path=../../programs", "-C", "deep"),
+                      ("-C", str(self.repo / "sub"), "--exec-path=../programs")):
+            with self.subTest(where=where):
+                pushed = self.run_git(*where, "push", "odd::x", "HEAD", thread=True, settings={"GIT_ALLOW_PROTOCOL": "odd"})
+                self.assertIn("found-the-helper", pushed.stderr)
+
+    def test_a_token_that_ends_while_history_is_rewritten_leaves_it_as_it_was(self):
+        for text in ("one", "two"):
+            self.run_git("commit", "--allow-empty", "-qm", text, "--author", "Original Author <original@example.test>", operator=True, check=True)
+        self.behind_helper("operator", "set", "--token", settings={"KYNES_TOKEN": "operator"}, check=True)
+        self.give_identity()
+        before = self.run_git("log", "--format=%H %an").stdout
+        rewrite = ("filter-branch", "-f", "--msg-filter", "sed s/^/new-/", "HEAD~2..HEAD")
+        quiet = {"FILTER_BRANCH_SQUELCH_WARNING": "1"}
+        kynes = self.bin / "kynes"
+        whole = kynes.read_text()
+        kynes.write_text(whole.replace("#!/bin/sh\n", f'#!/bin/sh\necho x >>{self.root}/asks\n[ "$(wc -l <{self.root}/asks)" -lt 3 ] || REVOKED=yes\n', 1))
+        stopped = self.behind_helper(*rewrite, settings=quiet)
+        self.assertNotEqual(stopped.returncode, 0)
+        self.assertIn("ended while Git was running", stopped.stderr)
+        self.assertEqual(self.run_git("log", "--format=%H %an").stdout, before)
+        kynes.write_text(whole)
+        self.behind_helper(*rewrite, settings=quiet, check=True)
+        self.assertEqual(self.run_git("log", "-2", "--format=%s %an").stdout, "new-two Original Author\nnew-one Original Author\n")
 
     def test_an_operator_who_claimed_the_thread_too_is_there_in_person(self):
         operator = self.home / ".config/git/operators/person"
