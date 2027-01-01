@@ -26,20 +26,22 @@ Each apply replaces the copy when the package is another version, because an ear
 
 The playbook installs the hooks of Claude Code and Codex in `/etc`, and `setup` must not add a second one in the user's own settings. It does that when it takes Claude Code's file in `/etc` for an outdated one and may not change it ([the issue](https://github.com/wyrd-company/broam/issues/156)). Two things keep it from that here:
 
-- **The file is that of the installed version.** The script looks right before it runs `setup`, and does not run it before it is. Each try stays with one version of the package. Should the playbook put another in its place during those seconds, `setup` can still add a second hook. The next try, with the new version, takes it out again.
+- **The file is that of the installed version.** The script looks right before it runs `setup`, and does not run it before it is. Each try stays with one version of the package. Only when the playbook writes that file while `setup` runs can a second hook appear, until the next try takes it out. The check before an update, below, rules that out.
 - **The Node.js that runs `setup` belongs to `vscode`.** It is the first on the container's `PATH`: Homebrew's, or nvm's while that is missing. `setup` then expects the word `node` in the file, as the playbook writes it. For a Node.js in folders that only root can write, it would expect that one's full path. So do not put such a one first on the `PATH`. `setup` runs as `vscode`, which has no `sudo`.
 
 Codex's hooks are in `/etc/codex/config.toml`, and `setup` leaves Codex alone when it finds any of Broam's there.
 
-## Before the first update from 0.1.0
+## Before the hook is updated
 
-A process in the background that an apply started before the dotfiles knew exit code 3 does none of this: it runs whatever version is installed, and tries without a limit. It exists only where the workspace has not joined yet, and lasts until it has or the container restarts. So before 0.1.0 is replaced in a workspace, check that none is left. This prints `none` then:
+Replace the hook's version in a workspace only when it has joined and no process of the script is at work there. Then `setup` and the playbook cannot overlap: nothing starts `setup` until the version is another, and then the script waits until the playbook has written Claude Code's file. This prints `ready`:
 
 ```bash
-flock -n ~/.local/state/broam/lock echo none
+test -e ~/.local/state/broam/joined.json && flock -n ~/.local/state/broam/lock echo ready
 ```
 
-If it prints nothing, read `~/.local/state/broam/broam.log` for what the process waits for, and update when it is done, or restart the container and apply.
+If it prints nothing, read `~/.local/state/broam/broam.log` for what the process waits for or why it gave up, and update when the workspace has joined. To stop a process that waits for something that does not come, restart the container.
+
+For the update from 0.1.0 there is a second reason: a process that an apply started before the dotfiles knew exit code 3 runs whatever version is installed, without looking at Claude Code's file, and tries without a limit.
 
 ## The key
 

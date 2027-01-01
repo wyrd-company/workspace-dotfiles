@@ -618,6 +618,32 @@ class SetupTests(Installed):
             self.apply()
         self.assertEqual([call["given"][0] for call in self.made()], [ADDRESS] + ["https://other.example.com"] * 5)
 
+    def test_a_change_during_the_wait_starts_to_count_anew(self):
+        self.install(later=True)
+        Path(f"{self.calls}.refuses").touch()
+
+        def sleep(_):
+            if len(self.made()) == script.UNCONFIRMED_TRIES - 1:
+                self.settings.write_text('broam-url: "https://other.example.com"\n')
+
+        with no_waiting(lambda seconds: None if seconds == 0.2 else sleep(seconds)):
+            self.apply()
+        self.assertEqual([call["given"][0] for call in self.made()], [ADDRESS] * 4 + ["https://other.example.com"] * 5)
+
+    def test_going_back_to_the_address_before_joins_again_when_the_other_was_refused(self):
+        self.install(later=True)
+        self.apply()
+        self.settings.write_text('broam-url: "https://other.example.com"\n')
+        refuses = Path(f"{self.calls}.refuses")
+        refuses.touch()
+        with no_waiting(lambda _: None):
+            self.apply()
+        refuses.unlink()
+        self.settings.write_text(f'broam-url: "{ADDRESS}"\n')
+        self.apply()
+        self.assertEqual([call["given"][0] for call in self.made()], [ADDRESS] + ["https://other.example.com"] * 5 + [ADDRESS])
+        self.assertTrue(script.settled())
+
     def test_a_change_right_after_giving_up_gets_all_its_tries_and_no_more(self):
         self.install(later=True)
         Path(f"{self.calls}.refuses").touch()

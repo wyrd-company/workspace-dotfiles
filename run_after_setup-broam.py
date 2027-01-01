@@ -191,6 +191,7 @@ def setup(package, want, log):
         reason = not_ready(want, package)  # at the last moment, because the playbook can be at work
         if reason:
             raise ValueError(reason)
+        (state_folder() / "joined.json").unlink(missing_ok=True)  # what it says does not hold from here on, also when this fails
         return all_done(broam_setup(package, want["address"], *given, stdout=log, stderr=log, pass_fds=[file.fileno()]))
 
 
@@ -262,18 +263,19 @@ def settle():
     log = state_folder() / "broam.log"
     # Asked again after the lock is free: an apply that found it taken leaves its change to this process.
     while not settled():
-        wait, unconfirmed = FIRST_WAIT, 0
+        asked = None
         with only_one() as mine:
             if not mine:
                 return
             while not settled():
-                asked = request()
+                if asked != request():  # the tries so far, if any, were for something else
+                    asked, wait, unconfirmed = request(), FIRST_WAIT, 0
                 ended = logged_attempt(keep)
                 counts = ended == "refused" or ended == "unseen" and MACHINE_SETTINGS.exists()
                 if ended == "done" or counts:
                     keep = log.stat().st_size  # `setup` names the threads that it holds up once, when it changes T3 Code's list
-                if ended == "done" or asked != request():  # then the tries so far were for something else
-                    wait, unconfirmed = FIRST_WAIT, 0
+                if ended == "done":
+                    asked = None
                     continue
                 unconfirmed += counts
                 if unconfirmed == UNCONFIRMED_TRIES:  # Each `setup` leaves a session in T3 Code.
@@ -282,7 +284,7 @@ def settle():
                     break
                 time.sleep(wait)
                 wait = min(wait * 2, LONGEST_WAIT)
-        if unconfirmed == UNCONFIRMED_TRIES and asked == request():  # looked at after the lock is free, for the same reason
+        if asked is not None and asked == request():  # looked at after the lock is free, for the same reason
             return
 
 
