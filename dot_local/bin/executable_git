@@ -42,6 +42,8 @@ export WYRD_GIT_SHIM_DEPTH=$((depth + 1))
 # The real git: the first `git` on PATH after this file. One before it, such as the helper of Kiroshi's Git Identity,
 # took this file for its own real git and would call it again.
 self_dir=$(cd -P -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+# Called by a Git that starts its commands through this file (see the end). The real git needs its own directory back.
+if [ "${GIT_EXEC_PATH:-}" = "$self_dir" ]; then export GIT_EXEC_PATH=$WYRD_GIT_EXEC_PATH; fi
 real_git=${WYRD_REAL_GIT:-}
 if [ -z "$real_git" ]; then
   IFS=: read -r -a path_dirs <<<"$PATH"
@@ -82,7 +84,7 @@ lookup_prefix=("${prefix[@]}")
 thread_file() { # thread_file <directory> <thread id>; ids may contain `/`, `:` and `%`
   local LC_ALL=C id=$2
   id=${id//%/%25}; id=${id//\//%2F}
-  [ ${#id} -le 250 ] || id=sha256-$(printf '%s' "$2" | sha256sum | cut -d' ' -f1)  # too long for a file's name
+  [ ${#id} -le 255 ] || id=sha256-$(printf '%s' "$2" | sha256sum | cut -d' ' -f1)  # too long for a file's name
   printf '%s/%s' "$1" "$id"
 }
 
@@ -455,15 +457,19 @@ t3_server_snapshot() {
   [[ "$parent_mode" = serve || "$parent_mode" = __process-launcher ]]
 }
 
-# Whether the token that registered this thread's operator still counts. --no-offline, as in run_as_bot.
+# Whether the token that registered this thread's operator still counts: 1 or 4 is a no, and any other failure no answer.
+# Who signed it must also still be an operator here. --no-offline, as in run_as_bot.
 ask_kynes() {
+  [ -r "$operators_dir/$registered" ] || return 1
   KYNES_TOKEN=$registered_token kynes verify --no-offline --as "t3-thread:$T3CODE_THREAD_ID" --grant "operator=$registered" >/dev/null
 }
 
 run_as_claimed() { # after the token has ended, run as whoever claimed the thread in T3 Code, or return when nobody has
   [ -n "$helper" ] && [ -e "$(identity_file "$T3CODE_THREAD_ID")" ] || return 0
   echo "git: the Kynes token of operator $registered does not count any more, so the identity chosen in T3 Code does." >&2
-  unset OPERATOR
+  # A Git command of the operator can have started this one and passed on their name and key
+  unset OPERATOR GIT_COMMITTER_NAME GIT_COMMITTER_EMAIL GIT_SSH_COMMAND
+  args=(-c "core.sshCommand=$self_dir/git-ssh-guard" "${args[@]}")
   run_helper
 }
 
@@ -472,7 +478,7 @@ check_operator_token() { # stop unless it does
   ask_kynes
   status=$?
   [ "$status" -ne 0 ] || return 0
-  if [ "$status" -eq 3 ]; then
+  if [ "$status" -ne 1 ] && [ "$status" -ne 4 ]; then
     echo "git: Kynes did not answer, so Git cannot tell whether this thread may still commit and push as operator $registered. Try again in a moment." >&2
   else
     run_as_claimed
@@ -546,9 +552,15 @@ updates_submodules() {
 # An operator who came with a token has a name and a key here only after Kynes said that the token counts. Git finds
 # its own git for the commands of an external one, such as subtree, so what those get is not checked again: it is asked
 # before them, and without a yes they run as in a thread without an operator, like all that needs none.
+exec_path=()
 if [ -n "$registered_token" ]; then
   if needs_identity || updates_submodules; then
     check_operator_token
+    # The token can end while this runs. Git looks for the git of a hook or of `rebase --exec` in its own directory
+    # first, so name this one as that, and each comes back here to be checked.
+    WYRD_GIT_EXEC_PATH=$(query_git --exec-path) || exit
+    export WYRD_GIT_EXEC_PATH PATH="$WYRD_GIT_EXEC_PATH:$PATH"
+    exec_path=(--exec-path="$self_dir")
   else
     case "$sub:"$'\n'"$builtins"$'\n' in
       operator:*|submodule:*) operator="" ;;  # `git operator` renews a token that has ended
@@ -587,6 +599,7 @@ pubkey=${OP_PUBKEY//\'/\'\\\'\'}
 export GIT_SSH_COMMAND="ssh -i '$pubkey' -o IdentitiesOnly=yes"
 exec "$real_git" \
   "${prefix[@]}" \
+  "${exec_path[@]}" \
   -c user.name="$OP_NAME" \
   -c user.email="$email" \
   -c core.sshCommand="$GIT_SSH_COMMAND" \

@@ -88,6 +88,7 @@ class GitOperatorTests(unittest.TestCase):
             '  file=$(printf "%s" "$*" | sed "s/.*--token-file \\([^ ]*\\).*/\\1/"); KYNES_TOKEN=$(cat "$file"); done\n'
             'KYNES_TOKEN=$(echo $KYNES_TOKEN)\n'  # Kynes takes white space around a token
             '[ -z "${KYNES_LOG:-}" ] || echo "$KYNES_TOKEN $*" >>"$KYNES_LOG"\n'
+            '[ -z "${BROKEN:-}" ] || exit "$BROKEN"\n'
             '[ "${AWAY:-}" != yes ] || { echo "error: the service did not answer" >&2; exit 3; }\n'
             'signer=${SIGNER-person}\n'
             'person="{\\"name\\":\\"operator\\",\\"value\\":\\"$signer\\"}" bot="{\\"name\\":\\"commit-as-bot\\",\\"value\\":\\"wyrd-company\\"}"\n'
@@ -965,10 +966,15 @@ class GitOperatorTests(unittest.TestCase):
                 self.assertIn("|Selected Person", self.last_commit())
                 self.assertEqual(self.behind_helper("operator", "show", check=True).stdout, "person\n")
                 self.assertEqual(self.behind_helper("operator", "show", "--in-person").returncode, 1)
-                before = self.run_git("rev-parse", "HEAD").stdout
-                away = self.behind_helper(*commit, settings={"AWAY": "yes"})  # not as somebody else meanwhile
-                self.assertEqual((away.returncode, self.run_git("rev-parse", "HEAD").stdout), (1, before))
-                self.assertEqual(self.behind_helper("operator", "show", settings={"AWAY": "yes"}).stdout, "person\n")
+                trace = self.behind_helper("push", "git@example.test:repo", "HEAD", settings={"GIT_TRACE": "1"}).stderr
+                self.assertIn("person.pub", trace)
+                refs = lambda: self.run_git("rev-parse", "HEAD").stdout + self.run_git("ls-remote", str(self.remote)).stdout
+                before = refs()
+                for no_answer in ({"AWAY": "yes"}, {"BROKEN": "2"}, {"BROKEN": "127"}):  # not as somebody else meanwhile
+                    for command in (commit, ("push", str(self.remote), "HEAD:refs/heads/away")):
+                        self.assertEqual(self.behind_helper(*command, settings=no_answer).returncode, 1)
+                    self.assertEqual(refs(), before)
+                    self.assertEqual(self.behind_helper("operator", "show", settings=no_answer).stdout, "person\n")
                 ended = {"REVOKED": "yes"}
                 after = self.behind_helper(*commit, settings={**ended, "OPERATOR": "person"}, check=True)
                 self.assertIn("does not count any more", after.stderr)
@@ -981,6 +987,49 @@ class GitOperatorTests(unittest.TestCase):
                 self.assertIn("Kiroshi Person", self.behind_helper("operator", "show", "--in-person", settings=ended, check=True).stdout)
                 self.behind_helper("operator", "set", "--from", "test-thread", thread="child-thread", settings=ended, check=True)
                 shutil.rmtree(self.home / ".local/state")
+
+    def test_a_signer_who_is_no_operator_here_any_more_leaves_the_thread_to_who_claimed_it(self):
+        self.behind_helper("operator", "set", "--token", settings={"KYNES_TOKEN": "operator"}, check=True)
+        (self.home / ".config/git/operators/person").unlink()
+        commit = ("commit", "--allow-empty", "-qm", "x")
+        self.assertEqual(self.behind_helper(*commit).returncode, 1)
+        self.give_identity()
+        self.behind_helper(*commit, check=True)
+        self.assertIn("|Kiroshi Person", self.last_commit())
+        self.assertIn("Kiroshi Person", self.behind_helper("operator", "show", check=True).stdout)
+
+    def test_a_token_that_ends_while_git_runs_stops_or_changes_the_commands_it_starts(self):
+        self.behind_helper("operator", "set", "--token", settings={"KYNES_TOKEN": "operator"}, check=True)
+        hook = self.repo / ".git/hooks/post-commit"
+        ssh = "git push git@example.test:repo HEAD 2>&1"
+        for claimed in (False, True):
+            if claimed:
+                self.give_identity()
+            for ended in ("", "REVOKED=yes "):
+                with self.subTest(claimed=claimed, ended=ended):
+                    who = "Selected Person" if not ended else "Kiroshi Person" if claimed else None
+                    script = (f'{ended}git commit --allow-empty --no-verify -qm nested\n{ended}git push -q {shlex.quote(str(self.remote))} HEAD:refs/heads/nested\n'
+                              f'GIT_TRACE=1 {ended}{ssh}\ngit --exec-path\nexit 0\n')
+                    for start in ("hook", "exec"):
+                        self.run_git("update-ref", "-d", "refs/heads/nested", settings={"GIT_DIR": str(self.remote)}, check=True)
+                        if start == "hook":
+                            hook.write_text('#!/bin/sh\n[ -z "$NESTED" ] || exit 0\nexport NESTED=1\n' + script)
+                            hook.chmod(0o755)
+                            ran = self.behind_helper("commit", "--allow-empty", "-qm", "outer", check=True)
+                            hook.unlink()
+                        else:
+                            step = self.root / "step"
+                            step.write_text(script)
+                            ran = self.behind_helper("rebase", "--exec", f"sh {step}", "HEAD~1", check=True)
+                        subject = self.run_git("log", "-1", "--format=%s").stdout.strip()
+                        pushed = "nested" in self.run_git("ls-remote", str(self.remote)).stdout
+                        self.assertEqual((subject == "nested", pushed), (bool(who), bool(who)), ran.stderr)
+                        if who:
+                            self.assertIn("|" + who, self.last_commit())
+                        self.assertIn(str(Path(REAL_GIT).parent), (ran.stdout + ran.stderr).splitlines())
+                        self.assertEqual("person.pub" in (ran.stdout + ran.stderr).split("nested")[-1], not ended)
+                        if who:
+                            self.run_git("reset", "-q", "--hard", "HEAD~1", check=True)
 
     def test_an_operator_who_claimed_the_thread_too_is_there_in_person(self):
         operator = self.home / ".config/git/operators/person"
@@ -1004,7 +1053,7 @@ class GitOperatorTests(unittest.TestCase):
 
     def test_a_token_works_for_a_thread_id_too_long_for_a_file(self):
         for run in (self.run_git, self.behind_helper):
-            for thread in ("a" * 1000, "b" * 1000, "thread:" + "/%" * 60):
+            for thread in ("a" * 1000, "b" * 1000, "thread:" + "/%" * 60, "d" * 255):
                 with self.subTest(run=run.__name__, thread=thread[:9]):
                     settings = {"T3CODE_THREAD_ID": thread}
                     run("operator", "set", "--token", settings={**settings, "KYNES_TOKEN": "operator"}, check=True)
@@ -1012,6 +1061,7 @@ class GitOperatorTests(unittest.TestCase):
                     self.assertIn("|Selected Person", self.last_commit())
                     self.assertEqual(run("commit", "--allow-empty", settings={**settings, "REVOKED": "yes"}).returncode, 1)
         self.assertEqual(self.behind_helper("operator", "show", thread="c" * 1000).returncode, 1)
+        self.assertTrue((self.home / ".local/state/git-operators/threads" / ("d" * 255)).exists())  # as before hashes
 
     def test_a_token_goes_on_when_the_plugin_is_turned_off(self):
         self.behind_helper("operator", "set", "--token", settings={"KYNES_TOKEN": "operator"}, check=True)

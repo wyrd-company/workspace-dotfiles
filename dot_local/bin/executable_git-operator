@@ -58,7 +58,7 @@ known_operators() { ls "$operators_dir" 2>/dev/null | tr '\n' ' '; }
 thread_file() { # thread_file <directory> <thread id>; ids may contain `/`, `:` and `%`
   local LC_ALL=C id=$2
   id=${id//%/%25}; id=${id//\//%2F}
-  [ ${#id} -le 250 ] || id=sha256-$(printf '%s' "$2" | sha256sum | cut -d' ' -f1)  # too long for a file's name
+  [ ${#id} -le 255 ] || id=sha256-$(printf '%s' "$2" | sha256sum | cut -d' ' -f1)  # too long for a file's name
   printf '%s/%s' "$1" "$id"
 }
 
@@ -87,8 +87,9 @@ token_leads() { # token_leads <thread id>: whether the operator's token that is 
   [ -n "$token" ] || return 1
   # Once it has ended, whoever claimed the thread in T3 Code is next
   [ -n "$behind_helper" ] && [ -e "$(identity_file "$1")" ] || return 0
+  [ -r "$operators_dir/$(lookup "$1")" ] || return 1
   KYNES_TOKEN=$token kynes verify --no-offline --as "t3-thread:$1" --grant "operator=$(lookup "$1")" >/dev/null 2>&1 || status=$?
-  [ "$status" -eq 0 ] || [ "$status" -eq 3 ]  # 3: Kynes did not answer, and the shim waits for it
+  [ "$status" -ne 1 ] && [ "$status" -ne 4 ]  # any other failure is no answer, which the shim waits for
 }
 
 by_token() { # by_token <thread id>: whether the operator of a thread came with a Kynes token
