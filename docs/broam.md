@@ -10,7 +10,7 @@ The dotfiles act only on what workspace-ansible installed: the package in `/usr/
 
 **Joining.** `run_after_setup-broam.py` runs `broam-hook setup`, which joins the workspace, stores its token in `~/.config/broam/hook.yml`, and has T3 Code add Broam's tools for agents. This needs T3 Code, which starts after the dotfiles are applied, and Broam. So the script leaves a process in the background that tries until it succeeds, first after 5 seconds and then up to 5 minutes apart. An apply never waits for it or fails with it. One process does this at a time. It looks again before it ends, so an apply that changes the address or the version meanwhile needs no process of its own.
 
-The workspace can join without T3 Code taking the tools. From 0.1.3 on `setup` ends with exit code 3 then; 0.1.0 and 0.1.1 end as if all were done. So the script counts it as done only when T3 Code's settings show the tools of the installed version, and gives up after five tries that do not, because each one makes a session in T3 Code. The log says so, and the next apply tries again. When somebody else has a server called `broam` there, the tools stay out and the script does not try again: give that server another name, delete `~/.local/state/broam/joined.json` and apply.
+The workspace can join without T3 Code taking the tools. From 0.1.3 on `setup` ends with exit code 3 then; 0.1.0 and 0.1.1 end as if all were done. So the script counts it as done only when T3 Code's settings show the tools of the installed version, and gives up after five tries that do not, because each one makes a session in T3 Code. The log says so, and the next apply tries again. A change of the address or the version meanwhile starts the count anew. When somebody else has a server called `broam` there, the tools stay out and the script does not try again: give that server another name, delete `~/.local/state/broam/joined.json` and apply.
 
 0.1.0 and 0.1.1 write the path of the hook file into T3 Code's settings. From 0.1.3 on they name `~/.local/share/broam/broam-tools.sh`, which starts the hook file, so that a later update leaves open threads alone. The first update to it does not: Claude threads with work in the background take no messages until that work has ended. `setup` names these threads once, and the log keeps that through the tries that follow. [Broam's guide](https://github.com/wyrd-company/broam/blob/main/docs/user/setup.md#threads-that-are-open-when-you-join) says what to do.
 
@@ -26,10 +26,20 @@ Each apply replaces the copy when the package is another version, because an ear
 
 The playbook installs the hooks of Claude Code and Codex in `/etc`, and `setup` must not add a second one in the user's own settings. It does that when it takes Claude Code's file in `/etc` for an outdated one and may not change it ([the issue](https://github.com/wyrd-company/broam/issues/156)). Two things keep it from that here:
 
-- **The file is that of the installed version.** The script does not run `setup` before it is.
+- **The file is that of the installed version.** The script looks right before it runs `setup`, and does not run it before it is. Each try stays with one version of the package. Should the playbook put another in its place during those seconds, `setup` can still add a second hook. The next try, with the new version, takes it out again.
 - **The Node.js that runs `setup` belongs to `vscode`.** It is the first on the container's `PATH`: Homebrew's, or nvm's while that is missing. `setup` then expects the word `node` in the file, as the playbook writes it. For a Node.js in folders that only root can write, it would expect that one's full path. So do not put such a one first on the `PATH`. `setup` runs as `vscode`, which has no `sudo`.
 
 Codex's hooks are in `/etc/codex/config.toml`, and `setup` leaves Codex alone when it finds any of Broam's there.
+
+## Before the first update from 0.1.0
+
+A process in the background that an apply started before the dotfiles knew exit code 3 does none of this: it runs whatever version is installed, and tries without a limit. It exists only where the workspace has not joined yet, and lasts until it has or the container restarts. So before 0.1.0 is replaced in a workspace, check that none is left. This prints `none` then:
+
+```bash
+flock -n ~/.local/state/broam/lock echo none
+```
+
+If it prints nothing, read `~/.local/state/broam/broam.log` for what the process waits for, and update when it is done, or restart the container and apply.
 
 ## The key
 

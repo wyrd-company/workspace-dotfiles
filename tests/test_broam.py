@@ -564,6 +564,77 @@ class SetupTests(Installed):
         self.apply()
         self.assertEqual(len(self.made()), 2)
 
+    def test_a_try_stays_with_one_version_when_the_playbook_switches_to_another(self):
+        self.install("the later hook", later=True)
+        claude = self.claude.read_text()
+        current = self.package.parent
+        current.rename(current.parent / "later")
+        self.install()
+        current.rename(current.parent / "first")
+        current.symlink_to("first")
+        ran, run = [], subprocess.run
+
+        def switching(command, *given, **options):
+            if command == script.KEY_COMMAND and not ran:  # after the question which agents there are, and before `setup`
+                current.unlink()
+                current.symlink_to("later")
+            if "setup" in command and "/dev/null" not in command[-1]:
+                ran.append((Path(command[1]).parts[-3], script.hook_name(script.wanted(Path(command[1]).parent)) in self.claude.read_text()))
+            return run(command, *given, **options)
+
+        def playbook_goes_on(_):
+            self.assertIn("is not that of the installed version", self.log())
+            self.claude.write_text(claude)
+            self.keep()
+
+        with patch.object(script.subprocess, "run", switching), no_waiting(playbook_goes_on):
+            self.apply()
+        self.assertEqual(ran, [("first", True), ("later", True)])
+        self.assertTrue(script.settled())
+
+    def test_a_change_during_the_last_try_is_not_given_up(self):
+        self.install(later=True)
+        refuses = Path(f"{self.calls}.refuses")
+        refuses.touch()
+        tries = []
+
+        def sleep(_):
+            tries.append(1)
+            if len(tries) == script.UNCONFIRMED_TRIES - 1:
+                self.during(f"rm '{self.settings}' '{refuses}'; exit 0")
+
+        with no_waiting(lambda seconds: None if seconds == 0.2 else sleep(seconds)):
+            self.apply()
+        self.assertEqual([call["command"] for call in self.made()], ["setup"] * script.UNCONFIRMED_TRIES + ["remove"])
+        self.assertTrue(script.settled())
+        self.assertFalse(script.leaving_command().exists())
+        self.assertNotIn("Gave up", self.log())
+
+    def test_a_change_between_the_tries_starts_to_count_anew(self):
+        self.install(later=True)
+        Path(f"{self.calls}.refuses").touch()
+        self.during(f"""echo 'broam-url: "https://other.example.com"' > '{self.settings}'""")
+        with no_waiting(lambda _: None):
+            self.apply()
+        self.assertEqual([call["given"][0] for call in self.made()], [ADDRESS] + ["https://other.example.com"] * 5)
+
+    def test_a_change_right_after_giving_up_gets_all_its_tries_and_no_more(self):
+        self.install(later=True)
+        Path(f"{self.calls}.refuses").touch()
+        free, only_one = [], script.only_one
+
+        @contextlib.contextmanager
+        def changed_before_it_is_free():
+            with only_one() as mine:
+                yield mine
+                if not free:
+                    self.settings.write_text('broam-url: "https://other.example.com"\n')
+                free.append(mine)
+
+        with patch.object(script, "only_one", changed_before_it_is_free), no_waiting(lambda _: None):
+            self.apply()
+        self.assertEqual([call["given"][0] for call in self.made()], [ADDRESS] * 5 + ["https://other.example.com"] * 5)
+
     def test_settings_that_cannot_be_read_do_not_show_that_broam_is_out(self):
         self.install()
         self.apply()

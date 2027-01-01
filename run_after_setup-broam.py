@@ -53,20 +53,20 @@ def leaving_command():
     return t3_state() / "broam-hook/cli.mjs"
 
 
-def wanted():
+def wanted(package=None):
     """Broam's address and the installed version of the hook, or None where there is nothing to join."""
     try:
         address = re.search(r'^broam-url: (".*")$', MACHINE_SETTINGS.read_text(), re.M)
-        hook = (PACKAGE / "hook.mjs").read_bytes()
+        hook = ((package or PACKAGE) / "hook.mjs").read_bytes()
     except OSError:
         return None
     return {"address": json.loads(address[1]), "hook": hashlib.sha256(hook).hexdigest()} if address else None
 
 
-def not_ready(want):
+def not_ready(want, package):
     """Why `setup` must not run yet, or None. Each apply after the playbook has run puts both right."""
     try:
-        keeps_this_version = leaving_command().read_bytes() == (PACKAGE / "cli.mjs").read_bytes()
+        keeps_this_version = leaving_command().read_bytes() == (package / "cli.mjs").read_bytes()
     except OSError:
         keeps_this_version = False
     if not keeps_this_version:  # an earlier version does not recognize what a later one wrote
@@ -153,19 +153,19 @@ def link_antigravity_hooks():
             hooks.symlink_to(shared)
 
 
-def broam_setup(address, *given, **options):
-    return subprocess.run(["node", str(PACKAGE / "cli.mjs"), "setup", address, "--no-color", *given],
+def broam_setup(package, address, *given, **options):
+    return subprocess.run(["node", str(package / "cli.mjs"), "setup", address, "--no-color", *given],
                           stdin=subprocess.DEVNULL, timeout=300, **options)
 
 
-def agents(address):
+def agents(package, address):
     """The coding agents in T3 Code that Broam counts. All use the workspace's Xolotl key.
 
     `setup` refuses a key for any other, and joins none then. It names those it counts when it refuses one, and has changed
     nothing by then. https://github.com/wyrd-company/broam/issues/118 would do without the question.
     """
     nobody = os.urandom(8).hex()
-    answer = broam_setup(address, f"--key-file={nobody}=/dev/null", capture_output=True, text=True).stderr
+    answer = broam_setup(package, address, f"--key-file={nobody}=/dev/null", capture_output=True, text=True).stderr
     counted = re.search(rf'Unknown provider instance "{nobody}" for --key-file\. Installed: (.+)\. Nothing was changed\.', answer)
     if not counted:
         raise ValueError(answer.strip())
@@ -179,16 +179,19 @@ def all_done(ended):
     return ended.returncode == 0
 
 
-def setup(address, log):
+def setup(package, want, log):
     """Run `broam-hook setup` once, and return whether all is done. It gets the key as a file that exists in memory alone."""
     link_antigravity_hooks()
-    names = agents(address)
+    names = agents(package, want["address"])
     key = subprocess.run(KEY_COMMAND, stdout=subprocess.PIPE, stderr=log, check=True, timeout=30).stdout.strip()
     with open(os.memfd_create("xolotl-key"), "wb", buffering=0) as file:
         os.fchmod(file.fileno(), 0o600)
         file.write(key)
         given = [f"--key-file={name}=/proc/self/fd/{file.fileno()}" for name in names]
-        return all_done(broam_setup(address, *given, stdout=log, stderr=log, pass_fds=[file.fileno()]))
+        reason = not_ready(want, package)  # at the last moment, because the playbook can be at work
+        if reason:
+            raise ValueError(reason)
+        return all_done(broam_setup(package, want["address"], *given, stdout=log, stderr=log, pass_fds=[file.fileno()]))
 
 
 def attempt(log):
@@ -204,12 +207,12 @@ def attempt(log):
         if not MACHINE_SETTINGS.exists():  # still, or joining again needs it
             shutil.rmtree(leaving_command().parent)
         return "done"
-    want = wanted()
+    # One version for the whole try. When the playbook puts another in its place meanwhile, `setup` can take Claude Code's file
+    # for a wrong one and add a second hook. This version is then not the wanted one, and the next try takes that hook out.
+    package = PACKAGE.resolve()
+    want = wanted(package)
     if want:
-        reason = not_ready(want)
-        if reason:
-            raise ValueError(reason)
-        took_tools = setup(want["address"], log)
+        took_tools = setup(package, want, log)
         # An entry of somebody else is theirs, and `setup` leaves it alone. From 0.1.3 on it ends with 3 then, and trying again changes nothing.
         right = (None, hook_name(want)) if took_tools else (None,)
         if not confirmed(lambda tools: tools and hook_of(tools) in right):
@@ -248,30 +251,39 @@ def only_one():
             yield True
 
 
+def request():
+    """What the machine asks for now."""
+    return MACHINE_SETTINGS.exists() and (wanted() or True)
+
+
 def settle():
     """Try until the workspace is as its address says, also when that changes meanwhile."""
-    wait, unconfirmed, keep = FIRST_WAIT, 0, 0
+    keep = 0
     log = state_folder() / "broam.log"
     # Asked again after the lock is free: an apply that found it taken leaves its change to this process.
     while not settled():
+        wait, unconfirmed = FIRST_WAIT, 0
         with only_one() as mine:
             if not mine:
                 return
             while not settled():
+                asked = request()
                 ended = logged_attempt(keep)
                 counts = ended == "refused" or ended == "unseen" and MACHINE_SETTINGS.exists()
                 if ended == "done" or counts:
                     keep = log.stat().st_size  # `setup` names the threads that it holds up once, when it changes T3 Code's list
-                if ended == "done":
+                if ended == "done" or asked != request():  # then the tries so far were for something else
                     wait, unconfirmed = FIRST_WAIT, 0
                     continue
                 unconfirmed += counts
                 if unconfirmed == UNCONFIRMED_TRIES:  # Each `setup` leaves a session in T3 Code.
                     with open(log, "a") as file:
                         print(f"Gave up after {UNCONFIRMED_TRIES} tries. The next `chezmoi apply` tries again.", file=file)
-                    return
+                    break
                 time.sleep(wait)
                 wait = min(wait * 2, LONGEST_WAIT)
+        if unconfirmed == UNCONFIRMED_TRIES and asked == request():  # looked at after the lock is free, for the same reason
+            return
 
 
 def in_background(work):
