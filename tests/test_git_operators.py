@@ -42,22 +42,10 @@ export GIT_COMMITTER_NAME=$name GIT_COMMITTER_EMAIL=$email
 exec "$next" "${prefix[@]}" -c user.name="$name" -c user.email="$email" "$@"
 """
 
-# Its companion command. The version that can register a thread by a token says so in its help, and marks the record.
+# Its companion command
 COMMAND = r"""#!/usr/bin/env bash
 threads=$HOME/.local/state/kiroshi-git-identity/threads
-@REGISTER@
 case "$1" in --help) echo "Usage: kiroshi-git-identity copy --from <id>" ;; *) echo "copied: $*" ;; esac
-"""
-REGISTER = r"""case "$1" in
-  --help) echo "Usage: kiroshi-git-identity register [--token-file <path>]"; exit ;;
-  register)
-    record=$threads/$T3CODE_THREAD_ID.json
-    if [ -e "$record" ] && ! grep -q '"operator": "person"' "$record"; then echo "a token does not replace that" >&2; exit 1; fi
-    kynes verify --no-offline --json --as "t3-thread:$T3CODE_THREAD_ID" >/dev/null || exit 1
-    mkdir -p "$threads"
-    printf '{\n  "version": 3,\n  "name": "Kiroshi Person",\n  "defaultEmail": "kiroshi@example.test",\n  "operator": "person",\n  "until": "2099-01-01T00:00:00Z"\n}\n' >"$record"
-    echo "This thread now commits and pushes as Kiroshi Person until 2099-01-01T00:00:00Z"; echo "- open a pull request"; exit ;;
-esac
 """
 
 
@@ -868,17 +856,16 @@ class GitOperatorTests(unittest.TestCase):
         self.assertIn("needs no token", self.set_token("operator").stdout)
         self.run_git("commit", "--allow-empty", "-qm", "x", thread=True, check=True, settings={"REVOKED": "yes"})
 
-    def test_a_token_does_not_replace_another_operator(self):
+    def test_a_token_replaces_another_operator(self):
         operators = self.home / ".config/git/operators"
-        shutil.copy(operators / "person", operators / "other")
+        (operators / "other").write_text((operators / "person").read_text().replace("Selected Person", "Other Person"))
         for register in (lambda: self.run_git("operator", "set", "other", thread=True, check=True),
                          lambda: self.set_token("operator", {"SIGNER": "other"})):
             register()
-            refused = self.set_token("operator", check=False)
-            self.assertEqual(refused.returncode, 1)
-            self.assertIn("does not replace that", refused.stderr)
             self.assertEqual(self.run_git("operator", "show", thread=True).stdout, "other\n")
-            (self.home / ".local/state/git-operators/threads/test-thread").unlink()
+            self.set_token("operator")
+            self.run_git("commit", "--allow-empty", "-qm", "x", thread=True, check=True)
+            self.assertIn("|Selected Person", self.last_commit())
 
     def test_an_operators_token_that_does_not_count_registers_nobody(self):
         for token, settings, why in (
@@ -895,9 +882,6 @@ class GitOperatorTests(unittest.TestCase):
 
     def test_the_last_token_decides_between_an_operator_and_the_bot(self):
         for run in (self.run_git, self.behind_helper):
-            if run == self.behind_helper:
-                self.needs_plugin(register=True)
-                self.update_plugin()
             for token, name in (("good", "agent[bot]"), ("operator", "Person"), ("good", "agent[bot]"), ("both", "Person")):
                 with self.subTest(run=run.__name__, token=token):
                     self.run_git("remote", "set-url", "origin", "git@github.com:wyrd-company/example.git", check=True)
@@ -908,9 +892,6 @@ class GitOperatorTests(unittest.TestCase):
 
     def test_an_operator_who_came_with_a_token_is_not_copied(self):
         for run in (self.run_git, self.behind_helper):
-            if run == self.behind_helper:
-                self.needs_plugin(register=True)
-                self.update_plugin()
             with self.subTest(run=run.__name__):
                 run("operator", "set", "--token", settings={"T3CODE_THREAD_ID": "test-thread", "KYNES_TOKEN": "operator"}, check=True)
                 child = {"T3CODE_THREAD_ID": "child-thread"}
@@ -923,16 +904,11 @@ class GitOperatorTests(unittest.TestCase):
         """`gh --as-user` takes the operator's own GitHub account, which outlives the token and reaches further."""
         for run in (self.run_git, self.behind_helper):
             thread = {"T3CODE_THREAD_ID": "test-thread"}
-            if run == self.behind_helper:
-                self.needs_plugin(register=True)
-                self.update_plugin()
             with self.subTest(run=run.__name__):
                 run("operator", "set", "--token", settings={**thread, "KYNES_TOKEN": "operator"}, check=True)
                 refused = run("operator", "show", "--in-person", settings=thread)
                 self.assertEqual((refused.returncode, refused.stdout), (1, ""))
                 self.assertIn("by a Kynes token", refused.stderr)
-        self.give_identity()
-        self.assertIn("Kiroshi Person", self.behind_helper("operator", "show", "--in-person", check=True).stdout)
         shutil.rmtree(self.package)
         self.run_git("operator", "set", "person", thread=True, check=True)
         self.assertEqual(self.run_git("operator", "show", "--in-person", thread=True, check=True).stdout, "person\n")
@@ -947,42 +923,7 @@ class GitOperatorTests(unittest.TestCase):
                 for other in ("sk the user", "set <handle>", "Use my identity"):
                     self.assertGreater(said.find(other) % len(said), first)
 
-    def test_behind_git_identity_a_token_registers_the_operator_with_it(self):
-        self.needs_plugin(register=True)
-        self.update_plugin()
-        result = self.behind_helper("operator", "set", "--token", settings={"KYNES_TOKEN": "operator"}, check=True)
-        self.assertIn("open a pull request", result.stdout)
-        shown = self.behind_helper("operator", "show", check=True)
-        self.assertEqual(shown.stdout, "Kiroshi Person <kiroshi@example.test>\n")
-        self.behind_helper("commit", "--allow-empty", "-qm", "by the operator", check=True)
-        self.assertEqual(self.last_commit().split("|")[1], "Kiroshi Person <kiroshi@example.test>")
-        self.assertFalse((self.home / ".local/state/git-operators/threads").exists())
-
-    def test_behind_git_identity_a_token_that_registers_nobody_leaves_what_was_there(self):
-        self.needs_plugin(register=True)
-        self.update_plugin()
-        self.run_git("remote", "set-url", "origin", "git@github.com:wyrd-company/example.git", check=True)
-        self.behind_helper("operator", "set", "--token", settings={"KYNES_TOKEN": "good"}, check=True)
-        command = self.package / "shim/kiroshi-git-identity"
-        command.write_text("#!/bin/sh\n[ \"$1\" != --help ] || { echo 'kiroshi-git-identity register'; exit; }\nexit 1\n")
-        self.assertEqual(self.behind_helper("operator", "set", "--token", settings={"KYNES_TOKEN": "operator"}).returncode, 1)
-        self.behind_helper("commit", "--allow-empty", "-qm", "still the bot", check=True)
-        records = self.home / ".local/state/kiroshi-git-identity/threads"
-        fails = command.read_text()
-        self.give_identity("chosen")  # what the person chooses while the token is checked
-        command.write_text(fails.replace("exit 1", f"mv {records}/chosen.json {records}/test-thread.json; exit 1"))
-        self.behind_helper("operator", "set", "--token", settings={"KYNES_TOKEN": "operator"})
-        self.assertIn("Kiroshi Person", self.behind_helper("operator", "show", check=True).stdout)
-        (records / "test-thread.json").unlink()
-        self.behind_helper("operator", "set", "--token", settings={"KYNES_TOKEN": "good"}, check=True)
-        command.write_text(fails.replace("exit 1", "kill -TERM $PPID; sleep 0.2; exit 1"))
-        self.behind_helper("operator", "set", "--token", settings={"KYNES_TOKEN": "operator"})
-        self.behind_helper("commit", "--allow-empty", "-qm", "still the bot", check=True)
-        self.assertIn("agent[bot]", self.last_commit())
-        self.assertEqual([path.name for path in records.iterdir()], ["test-thread.json"])
-
-    def test_a_git_identity_without_register_leaves_the_token_to_the_shim(self):
-        self.needs_plugin(register=False)
+    def test_behind_git_identity_a_token_registers_the_operator_and_is_checked(self):
         self.run_git("remote", "set-url", "origin", "git@github.com:wyrd-company/example.git", check=True)
         kept = self.home / ".local/state/git-operators/threads/test-thread"
         kept.parent.mkdir(parents=True)
@@ -1009,47 +950,60 @@ class GitOperatorTests(unittest.TestCase):
         self.assertIn("kynes attenuate --to 't3-thread:child-thread'", refused.stderr)
         self.assertEqual(self.behind_helper(*commit, thread="child-thread").returncode, 1)
 
-    def test_who_claims_a_thread_replaces_the_operator_of_its_token(self):
-        self.needs_plugin(register=False)
-        self.behind_helper("operator", "set", "--token", settings={"KYNES_TOKEN": "operator"}, check=True)
-        self.give_identity()
-        self.behind_helper("commit", "--allow-empty", "-qm", "claimed", settings={"REVOKED": "yes"}, check=True)
-        self.assertIn("Kiroshi Person", self.last_commit())
-        self.assertIn("Kiroshi Person", self.behind_helper("operator", "show", "--in-person", check=True).stdout)
-        refused = self.behind_helper("operator", "set", "--token", settings={"KYNES_TOKEN": "operator"})
-        self.assertEqual(refused.returncode, 1)
-        self.assertIn("does not replace that", refused.stderr)
+    def test_a_token_goes_before_who_claimed_the_thread_for_as_long_as_it_counts(self):
+        external = self.bin / "git-outside"
+        external.write_text(f'#!/bin/sh\necho "operator=$OPERATOR"\n{shlex.quote(REAL_GIT)} commit --allow-empty -qm outside\n')
+        external.chmod(0o755)
+        token = lambda: self.behind_helper("operator", "set", "--token", settings={"KYNES_TOKEN": "operator"}, check=True)
+        commit = ("commit", "--allow-empty", "-qm", "x")
+        claimed = "|Kiroshi Person <kiroshi@example.test>"
+        for first, then in ((self.give_identity, token), (token, self.give_identity)):
+            with self.subTest(first=first):
+                first()
+                then()
+                self.behind_helper(*commit, check=True)
+                self.assertIn("|Selected Person", self.last_commit())
+                self.assertEqual(self.behind_helper("operator", "show", check=True).stdout, "person\n")
+                self.assertEqual(self.behind_helper("operator", "show", "--in-person").returncode, 1)
+                before = self.run_git("rev-parse", "HEAD").stdout
+                away = self.behind_helper(*commit, settings={"AWAY": "yes"})  # not as somebody else meanwhile
+                self.assertEqual((away.returncode, self.run_git("rev-parse", "HEAD").stdout), (1, before))
+                self.assertEqual(self.behind_helper("operator", "show", settings={"AWAY": "yes"}).stdout, "person\n")
+                ended = {"REVOKED": "yes"}
+                after = self.behind_helper(*commit, settings={**ended, "OPERATOR": "person"}, check=True)
+                self.assertIn("does not count any more", after.stderr)
+                self.assertIn(claimed, self.last_commit())
+                self.assertEqual(self.behind_helper("outside", settings={**ended, "OPERATOR": "person"}, check=True).stdout, "operator=\n")
+                self.assertNotIn("Selected Person", self.last_commit())
+                self.assertIn("Kiroshi Person", self.behind_helper("operator", "show", "--in-person", settings=ended, check=True).stdout)
+                self.behind_helper("operator", "set", "--from", "test-thread", thread="child-thread", settings=ended, check=True)
+                shutil.rmtree(self.home / ".local/state")
+
+    def test_an_operator_who_claimed_the_thread_too_is_there_in_person(self):
         operator = self.home / ".config/git/operators/person"
         operator.write_text(operator.read_text().replace("Selected Person", "Kiroshi Person"))
-        again = self.behind_helper("operator", "set", "--token", settings={"KYNES_TOKEN": "operator"}, check=True)
-        self.assertIn("needs no token", again.stdout)
-        self.behind_helper("commit", "--allow-empty", "-qm", "still claimed", settings={"REVOKED": "yes"}, check=True)
-
-    def test_who_claims_a_thread_while_kynes_is_asked_keeps_it(self):
-        self.needs_plugin(register=False)
-        self.behind_helper("status", check=True)
-        self.give_identity("chosen")
-        records = self.home / ".local/state/kiroshi-git-identity/threads"
-        kynes = self.bin / "kynes"
-        kynes.write_text(kynes.read_text().replace("#!/bin/sh\n", f'#!/bin/sh\ncase "$*" in *--grant*) mv {records}/chosen.json {records}/test-thread.json ;; esac\n', 1))
+        self.give_identity()
         self.behind_helper("operator", "set", "--token", settings={"KYNES_TOKEN": "operator"}, check=True)
-        self.behind_helper("commit", "--allow-empty", "-qm", "claimed", check=True)
-        self.assertIn("Kiroshi Person", self.last_commit())
+        self.assertEqual(self.behind_helper("operator", "show", "--in-person", check=True).stdout, "person\n")
+        record = self.home / ".local/state/kiroshi-git-identity/threads/test-thread.json"
+        record.write_text('{"name": "Kiroshi Person", "operator": "person"}')  # by a token of the plugin's own
+        for settings in ({}, {"REVOKED": "yes"}):
+            self.assertEqual(self.behind_helper("operator", "show", "--in-person", settings=settings).returncode, 1)
 
-    def test_a_token_goes_on_when_the_plugin_is_updated_or_turned_off(self):
-        self.needs_plugin(register=False)
+    def test_an_identity_copied_under_a_token_waits_for_its_end(self):
+        self.give_identity("parent")
         self.behind_helper("operator", "set", "--token", settings={"KYNES_TOKEN": "operator"}, check=True)
+        copied = self.behind_helper("operator", "set", "--from", "parent", check=True)
+        self.assertIn("goes first for as long as it counts", copied.stderr)
+
+    def test_a_token_goes_on_when_the_plugin_is_turned_off(self):
+        self.behind_helper("operator", "set", "--token", settings={"KYNES_TOKEN": "operator"}, check=True)
+        shutil.rmtree(self.package)
         self.run_git("commit", "--allow-empty", "-qm", "turned off", thread=True, check=True)
-        self.update_plugin()
-        self.behind_helper("commit", "--allow-empty", "-qm", "updated", check=True)
         self.assertIn("Selected Person", self.last_commit())
-        self.behind_helper("operator", "set", "--token", settings={"KYNES_TOKEN": "operator-renewed"}, check=True)
-        if not os.environ.get("KIROSHI_GIT_IDENTITY_SHIM"):
-            self.behind_helper("commit", "--allow-empty", "-qm", "with the plugin", check=True)
-            self.assertIn("Kiroshi Person", self.last_commit())
+        self.assertIn("git operator set <handle>", self.run_git("commit", "--allow-empty", thread=True, settings={"REVOKED": "yes"}).stderr)
 
     def test_a_helper_in_front_of_the_shim_that_knows_no_tokens_keeps_none(self):
-        self.needs_plugin(register=False)
         self.behind_helper("status", check=True)
         refused = self.behind_helper("operator", "set", "--token", settings={"KYNES_TOKEN": "operator"}, front=True)
         self.assertEqual(refused.returncode, 1)
@@ -1072,8 +1026,6 @@ class GitOperatorTests(unittest.TestCase):
     def behind_helper(self, *args, thread="test-thread", settings=None, check=False, front=False):
         """Run git where Kiroshi runs its Git Identity plugin: the Agent has unpacked the package, without file modes.
 
-        The version is 0.3.0, which knows no tokens, until a test calls `update_plugin`.
-
         The stand-in keeps the parts of the helper's contract that the shim relies on. To run the real one instead, set
         KIROSHI_GIT_IDENTITY_SHIM to the `shim` folder of the plugin's package. `front` puts it in front of the shim on
         PATH, as the plugin's own installer does.
@@ -1082,7 +1034,7 @@ class GitOperatorTests(unittest.TestCase):
         if not helper.exists():
             real = os.environ.get("KIROSHI_GIT_IDENTITY_SHIM")
             helper.mkdir(parents=True)
-            files = {"git": HELPER, "kiroshi-git-identity": COMMAND.replace("@REGISTER@", REGISTER if self.has_register else "")}
+            files = {"git": HELPER, "kiroshi-git-identity": COMMAND}
             if real:
                 shutil.copytree(Path(real).parent / "src", self.package / "src")
                 files = {path.name: path.read_text() for path in Path(real).iterdir()}
@@ -1098,21 +1050,6 @@ class GitOperatorTests(unittest.TestCase):
             env.setdefault("T3CODE_THREAD_ID", thread)
         return subprocess.run([str((helper if front else self.bin) / "git"), *args], cwd=self.repo, env=env, text=True,
                               capture_output=True, check=check, timeout=10)
-
-    has_register = False
-
-    def update_plugin(self):
-        """Git Identity gets the version that registers a thread by a token, and Kiroshi told it whom a token can name."""
-        self.has_register = True
-        shutil.rmtree(self.package, ignore_errors=True)
-        state = self.home / ".local/state/kiroshi-git-identity"
-        state.mkdir(parents=True, exist_ok=True, mode=0o700)
-        (state / "people.json").write_text('{"person": {"name": "Kiroshi Person", "defaultEmail": "kiroshi@example.test"}}')
-
-    def needs_plugin(self, register):
-        real = os.environ.get("KIROSHI_GIT_IDENTITY_SHIM")
-        if real and (Path(real) / "register.mjs").exists() != register:
-            self.skipTest("the plugin in KIROSHI_GIT_IDENTITY_SHIM is another version")
 
     def give_identity(self, thread="test-thread"):
         records = self.home / ".local/state/kiroshi-git-identity/threads"

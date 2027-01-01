@@ -13,8 +13,8 @@
 #      Everything else (including fetch, clone and tags) passes through.
 # T3 Code's server can write snapshot objects with its own identity through `commit-tree`.
 #
-# In a thread behind the helper of Kiroshi's Git Identity, the helper decides instead. Left to this file are the bot of
-# 3, and the operator whose token registered a thread that nobody has claimed with "Use my identity".
+# Where Kiroshi runs its Git Identity, an operator who came with a token goes first, for as long as the token counts. Then
+# that plugin's helper decides, by who claimed the thread with "Use my identity", and the bot of 3 is left to this file.
 #
 # Identity = user.name, user.email (chosen by the GitHub owner of `origin`) and core.sshCommand
 # selecting the operator's key in the forwarded ssh-agent. See `git operator --help` for the
@@ -155,6 +155,12 @@ if [ -n "${T3CODE_THREAD_ID:-}" ] && [ -r "$(thread_file "$registry_dir" "$T3COD
   { read -r registered; read -r registered_token; } <"$(thread_file "$registry_dir" "$T3CODE_THREAD_ID")" || true
 fi
 
+run_helper() {
+  # The Agent unpacks files without their mode, and the helper has Git start it by name
+  [ -x "$helper/git" ] || chmod u+x "$helper"/* || exit 1
+  KIROSHI_REAL_GIT="$self_dir/git" PATH="$PATH:$helper" exec "$helper/git" "${args[@]}"
+}
+
 # Kiroshi's Git Identity decides who a thread is where Kiroshi runs that plugin: its Agent keeps the plugin's package
 # here for as long as it does, with the helper of the version that Kiroshi runs. The helper calls this file back.
 helper=""
@@ -165,14 +171,9 @@ if [ -n "${T3CODE_THREAD_ID:-}" ] && [ -z "${KIROSHI_GIT_SHIM_DEPTH:-}" ]; then
     # An Agent that was away while the plugin was updated leaves the old version beside the new one
     if [ -z "$helper" ] || [ "$d" -nt "$helper" ]; then helper=$d; fi
   done
-  # The helper would stop a thread whose operator came with a token that only `git operator` knows. This file checks that
-  # token, until somebody claims the thread. `git operator` itself runs behind the helper, which tells it that there is one.
-  if [ -n "$helper" ] && { [ -z "$registered_token" ] || [ "${command_args[0]:-}" = operator ] ||
-    [ -e "$(identity_file "$T3CODE_THREAD_ID")" ]; }; then
-    # The Agent unpacks files without their mode, and the helper has Git start it by name
-    [ -x "$helper/git" ] || chmod u+x "$helper"/* || exit 1
-    KIROSHI_REAL_GIT="$self_dir/git" PATH="$PATH:$helper" exec "$helper/git" "$@"
-  fi
+  # The helper knows nothing of a token that `git operator` keeps, which goes before whoever claimed the thread.
+  # `git operator` itself runs behind the helper, which tells it that there is one.
+  if [ -n "$helper" ] && { [ -z "$registered_token" ] || [ "${command_args[0]:-}" = operator ]; }; then run_helper; fi
 fi
 
 # Behind that helper. It has stopped a commit or push of a thread without
@@ -458,6 +459,13 @@ ask_kynes() {
   KYNES_TOKEN=$registered_token kynes verify --no-offline --as "t3-thread:$T3CODE_THREAD_ID" --grant "operator=$registered" >/dev/null
 }
 
+run_as_claimed() { # after the token has ended, run as whoever claimed the thread in T3 Code, or return when nobody has
+  [ -n "$helper" ] && [ -e "$(identity_file "$T3CODE_THREAD_ID")" ] || return 0
+  echo "git: the Kynes token of operator $registered does not count any more, so the identity chosen in T3 Code does." >&2
+  unset OPERATOR
+  run_helper
+}
+
 check_operator_token() { # stop unless it does
   local status
   ask_kynes
@@ -466,6 +474,7 @@ check_operator_token() { # stop unless it does
   if [ "$status" -eq 3 ]; then
     echo "git: Kynes did not answer, so Git cannot tell whether this thread may still commit and push as operator $registered. Try again in a moment." >&2
   else
+    run_as_claimed
     echo "git: this thread's Kynes token does not let it commit or push as operator $registered any more." >&2
     echo "     Ask whoever gave it to you for a new one, then run: KYNES_TOKEN='<token>' git operator set --token" >&2
     if [ -n "$helper" ]; then

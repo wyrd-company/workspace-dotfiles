@@ -35,8 +35,8 @@ user gave you, or one copied with --from from a registered thread; never a handl
 
 --token takes a token given to this thread and signed by an operator of this workspace. Git checks it on every commit
 and push, and stops when it has ended. Follow its directives (`kynes skill`). What it grants decides who you are:
-  operator=<handle>             the operator who signed it. A new token of the same operator renews it. It replaces
-                                neither a person who was registered without a token nor another operator.
+  operator=<handle>             the operator who signed it, whoever the thread was registered to or claimed by before.
+                                A new token replaces the one before.
   commit-as-bot=<GitHub owner>  your agent's bot, not automation's, in repositories of the workspace's own organisation.
   both                          the operator: who asked for the work gets the credit, and an operator always takes the
                                 bot's place. To have the bot commit, use a token without the grant operator.
@@ -45,10 +45,9 @@ A token is made out to one thread, so --from does not copy an operator who came 
 passes on a token of its own, and the other thread registers with that:
   KYNES_TOKEN='<token>' kynes attenuate --to t3-thread:<thread-id> --keep operator=<handle>
 
-Where Kiroshi's Git Identity is installed, it decides who the thread is: `set --token` registers an operator with it,
-`show` prints that person, `set --from` copies them, and `set <handle>` is refused, as the person chooses "Use my
-identity" in the thread details card in T3 Code. Where its version cannot register a token, git keeps and checks the
-token itself, until somebody chooses "Use my identity" for the thread.
+Where Kiroshi's Git Identity is installed, a person claims a thread with "Use my identity" in the thread details card in
+T3 Code, so `set <handle>` is refused. A token that grants `operator` goes before that person for as long as it counts.
+After that, or without one, the thread is theirs: `show` prints them and `set --from` copies them.
 EOF
 }
 
@@ -79,17 +78,30 @@ identity() { # print who Git Identity says a thread is, or nothing
   jq -r '"\(.name) <\(.defaultEmail)>"' "$(identity_file "$1")" 2>/dev/null || true
 }
 
+token_leads() { # token_leads <thread id>: whether the operator's token that is kept here decides who a thread is
+  local token status=0
+  token=$(sed -n 2p "$(thread_file "$registry_dir" "$1")" 2>/dev/null) || true
+  [ -n "$token" ] || return 1
+  # Once it has ended, whoever claimed the thread in T3 Code is next
+  [ -n "$behind_helper" ] && [ -e "$(identity_file "$1")" ] || return 0
+  KYNES_TOKEN=$token kynes verify --no-offline --as "t3-thread:$1" --grant "operator=$(lookup "$1")" >/dev/null 2>&1 || status=$?
+  [ "$status" -eq 0 ] || [ "$status" -eq 3 ]  # 3: Kynes did not answer, and the shim waits for it
+}
+
 by_token() { # by_token <thread id>: whether the operator of a thread came with a Kynes token
-  # Without a record of Git Identity, the token can be one that its version could not register
-  if [ -n "$behind_helper" ] && [ -e "$(identity_file "$1")" ]; then
-    jq -e .operator "$(identity_file "$1")" >/dev/null 2>&1
-  else
-    [ -n "$(sed -n 2p "$(thread_file "$registry_dir" "$1")" 2>/dev/null)" ]
-  fi
+  token_leads "$1" || { [ -n "$behind_helper" ] && jq -e .operator "$(identity_file "$1")" >/dev/null 2>&1; }
 }
 
 who() { # who <thread id>: print the person or bot that a thread is registered to, or nothing
-  if [ -z "$behind_helper" ] || { [ ! -e "$(identity_file "$1")" ] && by_token "$1"; }; then lookup "$1"; else identity "$1"; fi
+  if [ -z "$behind_helper" ] || token_leads "$1"; then lookup "$1"; else identity "$1"; fi
+}
+
+claimed_by() { # claimed_by <handle>: whether that operator also claimed this thread in T3 Code, in person
+  local name record
+  record=$(identity_file "$T3CODE_THREAD_ID")
+  # shellcheck disable=SC1090
+  name=$(. "$operators_dir/$1" && printf '%s' "$OP_NAME")
+  [ -n "$behind_helper" ] && jq -e --arg name "$name" '.name == $name and (.operator | not)' "$record" >/dev/null 2>&1
 }
 
 token_first() { # the way for an agent that has a token, ahead of what a person has to do
@@ -130,49 +142,13 @@ own_grant() { # print the value of the commit-as-bot grant for this workspace's 
     '[.grants[] | select(.name == "commit-as-bot" and (.value | ascii_downcase) == ($org | ascii_downcase)).value][0] // empty'
 }
 
-register_with_plugin() { # have Git Identity register the operator of the token in KYNES_TOKEN; it says who, or why not
-  local record
-  record=$(identity_file "$T3CODE_THREAD_ID")
-  # Git Identity keeps an identity it did not get from a token, and cannot tell that a bot's record is set_bot's own
-  if is_bot; then
-    bot_aside=$(mktemp "$identity_dir/.tmp.XXXXXX")
-    bot_record=$record
-    # However this ends, the bot is back unless the thread has got an identity meanwhile: a link replaces nothing
-    trap 'ln "$bot_aside" "$bot_record" 2>/dev/null || true; rm -f "$bot_aside"' EXIT
-    mv -f "$record" "$bot_aside"
-  fi
-  kiroshi-git-identity register || exit 1  # beside the helper, which is on PATH
-}
-
 register_with_token() { # register_with_token <signer>: keep the token in KYNES_TOKEN with the operator who signed it
-  local current person
   if [ ! -r "$operators_dir/$1" ]; then
     echo "git operator: the token is signed by '$1', who is no operator of this workspace, so it was not kept." >&2
     exit 1
   fi
-  current=$(who "$T3CODE_THREAD_ID")
-  if [ -n "$behind_helper" ] && ! by_token "$T3CODE_THREAD_ID"; then
-    case "$current" in
-      '' | *'[bot] <'*) current="" ;;  # an operator takes the place of a bot
-      *)
-        # shellcheck disable=SC1090
-        person=$(. "$operators_dir/$1" && printf '%s' "$OP_NAME")
-        if [ "${current% <*}" = "$person" ]; then
-          echo "This thread already commits as $current, so it needs no token."
-          return
-        fi
-        echo "git operator: this thread is $current's, and a token of '$1' does not replace that." >&2
-        echo "     If it changed hands, ask the user to choose \"Use my identity\" in the thread details card in T3 Code." >&2
-        exit 1 ;;
-    esac
-  fi
-  if [ -n "$current" ] && [ "$current" != "$1" ]; then
-    echo "git operator: this thread is registered to '$current', and a token of '$1' does not replace that." >&2
-    echo "     If it changed hands, ask the user, then run: git operator set --replace $1" >&2
-    exit 1
-  fi
-  if [ -n "$current" ] && ! by_token "$T3CODE_THREAD_ID"; then
-    echo "This thread already commits as $current, so it needs no token."
+  if [ -z "$behind_helper" ] && [ "$(lookup "$T3CODE_THREAD_ID")" = "$1" ] && ! by_token "$T3CODE_THREAD_ID"; then
+    echo "This thread already commits as $1, so it needs no token."
     return
   fi
   # Shows the agent until when the token counts, and the directives it must follow
@@ -181,7 +157,7 @@ register_with_token() { # register_with_token <signer>: keep the token in KYNES_
     exit 1
   }
   printf '%s\n' "$1" "$KYNES_TOKEN" | keep "$registry_dir"
-  # A bot's record would go on deciding. Somebody may have claimed the thread while Kynes was asked, and keeps it.
+  # The bot's token is not the one that counts now. What a person claimed stays, for when this token has ended.
   if [ -n "$behind_helper" ]; then
     case "$(identity "$T3CODE_THREAD_ID")" in *'[bot] <'*) rm -f "$(identity_file "$T3CODE_THREAD_ID")" ;; esac
   fi
@@ -190,7 +166,7 @@ register_with_token() { # register_with_token <signer>: keep the token in KYNES_
 }
 
 set_token() { # register this thread with the Kynes token in KYNES_TOKEN, as what the token grants
-  local says signer commands status=0
+  local says signer status=0
   # Kynes takes a token with white space around it, and the file that keeps the token has one on a line
   KYNES_TOKEN=${KYNES_TOKEN:-}
   KYNES_TOKEN=${KYNES_TOKEN#"${KYNES_TOKEN%%[![:space:]]*}"}
@@ -211,14 +187,10 @@ set_token() { # register this thread with the Kynes token in KYNES_TOKEN, as wha
   # Only an operator can say that somebody works for them
   if ! jq -e --arg signer "$signer" 'any(.grants[]?; .name == "operator" and .value == $signer)' <<<"$says" >/dev/null; then
     set_bot
-  elif [ -z "$behind_helper" ]; then
-    register_with_token "$signer"
-  elif commands=$(kiroshi-git-identity --help) && [[ "$commands" == *'kiroshi-git-identity register'* ]]; then
-    register_with_plugin
-  elif [ "${KIROSHI_REAL_GIT:-}" -ef "$(dirname -- "${BASH_SOURCE[0]}")/git" ]; then
+  elif [ -z "$behind_helper" ] || [ "${KIROSHI_REAL_GIT:-}" -ef "$(dirname -- "${BASH_SOURCE[0]}")/git" ]; then
     register_with_token "$signer"
   else  # its helper is in front of the shim on PATH, and stops the thread before the shim can check a token
-    echo "git operator: the installed Git Identity cannot register an operator by a token, and its helper comes before $HOME/.local/bin on PATH, so it was not kept." >&2
+    echo "git operator: the helper of Git Identity comes before $HOME/.local/bin on PATH and stops this thread first, so the token was not kept." >&2
     exit 1
   fi
 }
@@ -326,7 +298,7 @@ case "$cmd" in
       exit 1
     fi
     if by_token "$T3CODE_THREAD_ID"; then
-      if $in_person; then
+      if $in_person && ! claimed_by "$handle"; then
         echo "git operator: this thread works for $handle by a Kynes token, which does not stand for them in person, such as for their GitHub account." >&2
         exit 1
       fi
@@ -391,6 +363,9 @@ case "$cmd" in
           echo "git operator: thread $source_thread has the name of a bot and no Kynes token to pass on." >&2
           exit 1 ;;
         esac
+        if token_leads "$T3CODE_THREAD_ID"; then
+          echo "git operator: the Kynes token of this thread goes first for as long as it counts, and the copied identity after it." >&2
+        fi
         exec kiroshi-git-identity copy --from "$source_thread"  # beside the helper, which is on PATH
       fi
       echo "git operator: Kiroshi's Git Identity decides who this thread commits as." >&2
