@@ -195,9 +195,21 @@ def setup(package, want, log):
         return all_done(broam_setup(package, want["address"], *given, stdout=log, stderr=log, pass_fds=[file.fileno()]))
 
 
-def attempt(log):
-    """Do once what the address asks for, and return how it ended. Raise when a command failed."""
+def request():
+    """What the machine asks for now: None to take Broam out, or the package's folder and what to join with it.
+
+    The folder is that of one version. When the playbook puts another in its place during a try, `setup` can take Claude Code's
+    file for a wrong one and add a second hook. The next try, with the other version, takes that hook out.
+    """
     if not MACHINE_SETTINGS.exists():
+        return None
+    package = PACKAGE.resolve()
+    return package, wanted(package)
+
+
+def attempt(asked, log):
+    """Do once what was asked for, and return how it ended. Raise when a command failed."""
+    if asked is None:
         ended = subprocess.run(["node", str(leaving_command()), "remove", "--no-color"],
                                stdin=subprocess.DEVNULL, stdout=log, stderr=log, timeout=120)
         if not all_done(ended):
@@ -208,10 +220,7 @@ def attempt(log):
         if not MACHINE_SETTINGS.exists():  # still, or joining again needs it
             shutil.rmtree(leaving_command().parent)
         return "done"
-    # One version for the whole try. When the playbook puts another in its place meanwhile, `setup` can take Claude Code's file
-    # for a wrong one and add a second hook. This version is then not the wanted one, and the next try takes that hook out.
-    package = PACKAGE.resolve()
-    want = wanted(package)
+    package, want = asked
     if want:
         took_tools = setup(package, want, log)
         # An entry of somebody else is theirs, and `setup` leaves it alone. From 0.1.3 on it ends with 3 then, and trying again changes nothing.
@@ -222,7 +231,7 @@ def attempt(log):
     return "done"
 
 
-def logged_attempt(keep=0):
+def logged_attempt(asked, keep=0):
     """Return how it ended: "done", "failed", "refused" when T3 Code did not do its part, or "unseen" when its settings do not show it.
 
     The log holds the last try, after its first `keep` bytes.
@@ -230,7 +239,7 @@ def logged_attempt(keep=0):
     with open(state_folder() / "broam.log", "a") as log:
         log.truncate(keep)
         try:
-            ended = attempt(log)
+            ended = attempt(asked, log)
             if ended != "done":
                 print("T3 Code's settings do not have this change of Broam's tools yet.", file=log)
             return ended
@@ -252,30 +261,26 @@ def only_one():
             yield True
 
 
-def request():
-    """What the machine asks for now."""
-    return MACHINE_SETTINGS.exists() and (wanted() or True)
-
-
 def settle():
     """Try until the workspace is as its address says, also when that changes meanwhile."""
     keep = 0
     log = state_folder() / "broam.log"
     # Asked again after the lock is free: an apply that found it taken leaves its change to this process.
     while not settled():
-        asked = None
+        asked = False  # nothing yet
         with only_one() as mine:
             if not mine:
                 return
             while not settled():
-                if asked != request():  # the tries so far, if any, were for something else
-                    asked, wait, unconfirmed = request(), FIRST_WAIT, 0
-                ended = logged_attempt(keep)
-                counts = ended == "refused" or ended == "unseen" and MACHINE_SETTINGS.exists()
+                now = request()
+                if asked != now:  # the tries so far, if any, were for something else
+                    asked, wait, unconfirmed = now, FIRST_WAIT, 0
+                ended = logged_attempt(asked, keep)
+                counts = ended == "refused" or ended == "unseen" and asked is not None
                 if ended == "done" or counts:
                     keep = log.stat().st_size  # `setup` names the threads that it holds up once, when it changes T3 Code's list
                 if ended == "done":
-                    asked = None
+                    asked = False
                     continue
                 unconfirmed += counts
                 if unconfirmed == UNCONFIRMED_TRIES:  # Each `setup` leaves a session in T3 Code.
@@ -284,8 +289,16 @@ def settle():
                     break
                 time.sleep(wait)
                 wait = min(wait * 2, LONGEST_WAIT)
-        if asked is not None and asked == request():  # looked at after the lock is free, for the same reason
+        if asked is not False and asked == request():  # looked at after the lock is free, for the same reason
             return
+
+
+def ready():
+    """Say whether the hook's version can be replaced now, so that no `setup` runs while the playbook does that. See docs/broam.md."""
+    with only_one() as mine:
+        good = bool(mine and wanted() and settled())
+    print("ready" if good else f"not ready: {'this workspace has not joined what it asks for' if mine else 'a process is at work'}. See {state_folder() / 'broam.log'}")
+    return good
 
 
 def in_background(work):
@@ -313,7 +326,7 @@ def main():
         # At once, because after a rebuild T3 Code does not run yet, and `remove` then changes its settings file itself.
         with only_one() as mine:
             if mine:
-                logged_attempt()
+                logged_attempt(None)
     if not settled():
         print(f"{'Joining' if MACHINE_SETTINGS.exists() else 'Leaving'} Broam in the background: {state_folder() / 'broam.log'}")
         sys.stdout.flush()
@@ -322,6 +335,8 @@ def main():
 
 if __name__ == "__main__":
     try:
+        if sys.argv[1:] == ["--ready"]:
+            sys.exit(not ready())
         main()
     except (OSError, ValueError, subprocess.SubprocessError) as error:
         print(f"broam: {error}", file=sys.stderr)

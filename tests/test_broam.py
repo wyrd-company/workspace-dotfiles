@@ -630,6 +630,47 @@ class SetupTests(Installed):
             self.apply()
         self.assertEqual([call["given"][0] for call in self.made()], [ADDRESS] * 4 + ["https://other.example.com"] * 5)
 
+    def test_each_try_counts_for_what_it_did(self):
+        self.install(later=True)
+        Path(f"{self.calls}.refuses").touch()
+        attempt = script.attempt
+
+        def changed_before_the_fifth(*given):
+            if len(self.made()) == script.UNCONFIRMED_TRIES - 1:
+                self.settings.write_text('broam-url: "https://other.example.com"\n')
+            return attempt(*given)
+
+        with patch.object(script, "attempt", changed_before_the_fifth), no_waiting(lambda _: None):
+            self.apply()
+        self.assertEqual([call["given"][0] for call in self.made()], [ADDRESS] * 5 + ["https://other.example.com"] * 5)
+
+    def test_says_when_the_version_can_be_replaced(self):
+        def says():
+            with contextlib.redirect_stdout(io.StringIO()) as said:
+                good = script.ready()
+            self.assertEqual(said.getvalue().startswith("ready"), good)
+            return good
+
+        self.assertFalse(says())
+        self.install()
+        self.assertFalse(says())
+        self.apply()
+        self.assertTrue(says())
+        with script.only_one():
+            self.assertFalse(says())
+        self.settings.write_text('broam-url: "https://other.example.com"\n')
+        self.assertFalse(says())
+        self.apply()
+        self.assertTrue(says())
+        self.install("the later hook", later=True)
+        self.assertFalse(says())
+        self.apply()
+        shutil.rmtree(self.home / ".config")
+        self.assertFalse(says())
+        self.settings.unlink()
+        self.assertFalse(says())
+        self.assertEqual(len(self.made()), 3)
+
     def test_going_back_to_the_address_before_joins_again_when_the_other_was_refused(self):
         self.install(later=True)
         self.apply()

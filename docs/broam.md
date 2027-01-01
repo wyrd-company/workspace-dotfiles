@@ -33,15 +33,15 @@ Codex's hooks are in `/etc/codex/config.toml`, and `setup` leaves Codex alone wh
 
 ## Before the hook is updated
 
-Replace the hook's version in a workspace only when it has joined and no process of the script is at work there. Then `setup` and the playbook cannot overlap: nothing starts `setup` until the version is another, and then the script waits until the playbook has written Claude Code's file. This prints `ready`:
+Replace the hook's version in a workspace only when this says `ready`, which it does when the workspace has joined with the address and the version that it has now, and no process of the script is at work:
 
 ```bash
-test -e ~/.local/state/broam/joined.json && flock -n ~/.local/state/broam/lock echo ready
+python3 ~/.local/share/chezmoi/run_after_setup-broam.py --ready
 ```
 
-If it prints nothing, read `~/.local/state/broam/broam.log` for what the process waits for or why it gave up, and update when the workspace has joined. To stop a process that waits for something that does not come, restart the container.
+Then `setup` and the playbook cannot overlap: nothing starts `setup` until the version is another, and then the script waits until the playbook has written Claude Code's file. So change nothing else between this check and the update. In dotfiles from before this option, the command joins the workspace instead, so update them first.
 
-For the update from 0.1.0 there is a second reason: a process that an apply started before the dotfiles knew exit code 3 runs whatever version is installed, without looking at Claude Code's file, and tries without a limit.
+When it is not ready, the log says what the process waits for or why it gave up. To stop a process that waits for something that does not come, restart the container. For the update from 0.1.0 there is a second reason for the check: a process that an apply started before the dotfiles knew exit code 3 runs whatever version is installed, without looking at Claude Code's file, and tries without a limit.
 
 ## The key
 
