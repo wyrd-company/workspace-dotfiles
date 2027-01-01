@@ -26,7 +26,8 @@ SPEC.loader.exec_module(script)
 
 ADDRESS = "https://broam.example.com"
 # Stands in for the package's CLI: notes how it was called and what the key files held, changes T3 Code's settings as the real
-# one does, and ends as the test wants. With `.silent` it leaves T3 Code's settings alone and ends well all the same.
+# one does, and ends as the test wants. With `.silent` it leaves T3 Code's settings alone and ends well all the same. From
+# 0.1.3 on (LATER) T3 Code's settings name a launcher, and with `.refuses` T3 Code does not do its part, which ends with 3.
 CLI = """
 const fs = require("node:fs"), crypto = require("node:crypto");
 const [command, ...given] = process.argv.slice(2);
@@ -44,8 +45,18 @@ if (command === "setup") { fs.mkdirSync(process.env.HOME + "/.config/broam", { r
 const file = process.env.HOME + "/.t3/userdata/settings.json";
 const settings = fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, "utf8")) : {}, servers = settings.mcpServers ??= {};
 if (fs.existsSync(process.env.CALLS + ".during")) { fs.renameSync(process.env.CALLS + ".during", process.env.CALLS + ".ran"); require("node:child_process").execFileSync("sh", [process.env.CALLS + ".ran"]); }
+const own = process.env.HOME + "/.local/share/broam", launcher = own + "/broam-tools.sh";
+const ours = (one) => one?.transport && (one.transport.args[0].startsWith("/usr/local/lib/broam/") || (LATER && one.transport.args[0] === launcher));
+if (LATER && (fs.existsSync(process.env.CALLS + ".refuses") || (command === "setup" && servers.broam && !ours(servers.broam)))) process.exit(3);
+if (LATER && command === "setup" && !fs.existsSync(process.env.CALLS + ".silent")) {
+  const hook = crypto.createHash("sha256").update(HOOK).digest("hex").slice(0, 16);
+  fs.mkdirSync(own, { recursive: true });
+  fs.writeFileSync(launcher, `#!/bin/sh\\nexec /opt/node/bin/node /usr/local/lib/broam/broam-hook-${hook}.mjs mcp\\n`);
+}
+if (LATER && command === "setup" && servers.broam?.transport.args[0] !== launcher) console.log("! Claude has work in the background in this thread:\\n    A busy thread");
 if (!fs.existsSync(process.env.CALLS + ".silent")) {
-  if (command === "remove") delete servers.broam;
+  if (command === "remove") { if (ours(servers.broam)) delete servers.broam; }
+  else if (LATER) servers.broam = { enabled: servers.broam?.enabled ?? true, transport: { type: "stdio", command: "/bin/sh", args: [launcher], env: [] } };
   else if (!servers.broam || servers.broam.transport) {
     const hook = crypto.createHash("sha256").update(HOOK).digest("hex").slice(0, 16);
     servers.broam = { enabled: servers.broam?.enabled ?? true, transport: { type: "stdio", command: "node", args: [`/usr/local/lib/broam/broam-hook-${hook}.mjs`, "mcp"], env: [] } };
@@ -70,16 +81,19 @@ class Installed(unittest.TestCase):
         self.package = self.root / "usr/local/share/broam-hook/current/dist"
         self.settings = self.root / "etc/broam/hook.yml"
         self.hooks = self.root / "usr/local/lib/broam"
+        self.claude = self.root / "etc/claude-code/managed-settings.d/broam.json"
         self.home.mkdir()
 
-    def install(self, content="hook"):
-        for folder in (self.package, self.settings.parent, self.hooks):
+    def install(self, content="hook", later=False):
+        """`later` is for what 0.1.3 and every version after it does."""
+        for folder in (self.package, self.settings.parent, self.hooks, self.claude.parent):
             folder.mkdir(parents=True, exist_ok=True)
-        (self.package / "cli.mjs").write_text('import { createRequire } from "node:module"; const require = createRequire(import.meta.url);' + f"const HOOK = {json.dumps(content)};" + CLI)
+        (self.package / "cli.mjs").write_text('import { createRequire } from "node:module"; const require = createRequire(import.meta.url);' + f"const HOOK = {json.dumps(content)}, LATER = {json.dumps(later)};" + CLI)
         (self.package / "hook.mjs").write_text(content)
         self.settings.write_text(f'broam-url: "{ADDRESS}"\n')
         hook = self.hooks / f"broam-hook-{hashlib.sha256(content.encode()).hexdigest()[:16]}.mjs"
         hook.write_text(content)
+        self.claude.write_text(json.dumps({"command": f"node /usr/local/lib/broam/{hook.name} begin claude-code"}))
         return hook
 
     def keep(self):
@@ -212,7 +226,7 @@ class SetupTests(Installed):
         for name in ("claude", "codex", "agy", "key"):
             (programs / name).write_text("#!/bin/sh\nprintf dummy-key\n")
             (programs / name).chmod(0o755)
-        self.enterContext(patch.multiple(script, PACKAGE=self.package, MACHINE_SETTINGS=self.settings,
+        self.enterContext(patch.multiple(script, PACKAGE=self.package, MACHINE_SETTINGS=self.settings, CLAUDE_HOOKS=self.claude,
                                          KEY_COMMAND=[str(programs / "key")], FIRST_WAIT=0.05, LONGEST_WAIT=0.05))
         self.enterContext(patch.dict(os.environ, {"HOME": str(self.home), "CALLS": str(self.calls),
                                                   "PATH": f"{programs}:{os.environ['PATH']}"}))
@@ -366,6 +380,15 @@ class SetupTests(Installed):
 
     def test_knows_the_entries_of_setup(self):
         name = "broam-hook-0123456789abcdef.mjs"
+        launcher = self.home / ".local/share/broam/broam-tools.sh"
+        entry = {"transport": {"command": "/bin/sh", "args": [str(launcher)], "env": []}}
+        self.assertEqual(script.hook_of(entry), "broam-tools.sh")  # after a rebuild, which deletes the launcher
+        launcher.parent.mkdir(parents=True)
+        launcher.write_text(f"#!/bin/sh\nexec /opt/node /usr/local/lib/broam/{name} mcp\n")
+        self.assertEqual(script.hook_of(entry), name)
+        for changed in ({"command": "/bin/bash"}, {"args": [str(launcher), "more"]}, {"args": ["/opt/theirs/broam-tools.sh"]}, {"env": [{"name": "A", "value": "b"}]}):
+            with self.subTest(changed=changed):
+                self.assertIsNone(script.hook_of({"transport": {**entry["transport"], **changed}}))
         for args, expected in (([f"/usr/local/lib/broam/{name}", "mcp"], name), ([f"{self.home}/.local/share/broam/{name}", "mcp"], name),
                                ([f"/opt/theirs/{name}", "mcp"], None), ([f"/usr/local/lib/broam/{name}", "mcp", "more"], None), ("text", None)):
             with self.subTest(args=args):
@@ -376,11 +399,12 @@ class SetupTests(Installed):
 
     def test_an_upgrade_while_setup_runs_is_joined_too(self):
         self.install("a later hook")
-        later = [(path, path.read_bytes()) for path in self.package.iterdir()]
+        kept = script.leaving_command()
+        later = [(path, path.read_bytes()) for path in (*self.package.iterdir(), self.claude)]
         self.install()
         for path, content in later:
             Path(f"{path}.later").write_bytes(content)
-        self.during("".join(f"mv '{path}.later' '{path}'\n" for path, _ in later))
+        self.during("".join(f"mv '{path}.later' '{path}'\n" for path, _ in later) + f"cp '{self.package}/cli.mjs' '{kept}'")
         self.apply()
         self.assertEqual(len(self.made()), 2)
         self.assertEqual(json.loads((script.state_folder() / "joined.json").read_text()), script.wanted())
@@ -438,6 +462,107 @@ class SetupTests(Installed):
         self.assertGreater(len(self.made()), 12)
         self.assertIsNone(self.tools())
         self.assertTrue(script.settled())
+
+    def log(self):
+        return (script.state_folder() / "broam.log").read_text()
+
+    def test_joins_updates_and_leaves_with_the_later_version(self):
+        self.install()
+        self.apply()
+        self.install("the later hook", later=True)
+        self.apply()
+        self.apply()
+        self.assertEqual(self.tools()["transport"]["args"], [f"{self.home}/.local/share/broam/broam-tools.sh"])
+        self.assertIn("A busy thread", self.log())
+        self.install("one after it", later=True)
+        self.apply()
+        self.assertEqual(len(self.made()), 3)
+        self.assertEqual(script.leaving_command().read_bytes(), (self.package / "cli.mjs").read_bytes())
+        self.assertEqual(script.hook_of(self.tools()), script.hook_name(script.wanted()))
+        self.gone()
+        self.apply()
+        self.assertEqual([call["command"] for call in self.made()], ["setup"] * 3 + ["remove"])
+        self.assertIsNone(self.tools())
+        self.assertFalse(script.leaving_command().exists())
+
+    def test_gives_up_when_t3_code_refuses_until_the_next_apply(self):
+        refuses = Path(f"{self.calls}.refuses")
+        self.install(later=True)
+        refuses.touch()
+        with no_waiting(lambda _: None):
+            self.apply()
+            self.assertEqual(len(self.made()), script.UNCONFIRMED_TRIES)
+            self.assertIn("Gave up after 5 tries", self.log())
+            self.assertFalse(script.settled())
+        refuses.unlink()
+        self.apply()
+        self.assertTrue(script.settled())
+        (script.state_folder() / "joined.json").unlink()
+        refuses.touch()
+        with no_waiting(lambda _: None):
+            self.apply()
+        self.assertFalse(script.settled())  # although T3 Code's settings have the right entry from before
+        self.gone()
+        before = len(self.made())
+        with no_waiting(lambda _: None):
+            self.apply()
+        self.assertEqual(len(self.made()) - before, script.UNCONFIRMED_TRIES + 1)  # the first does not wait for the background
+        self.assertIn("Gave up after 5 tries", self.log())
+        self.assertTrue(script.leaving_command().exists())
+        refuses.unlink()
+        self.apply()
+        self.assertTrue(script.settled())
+        self.assertIsNone(self.tools())
+
+    def test_the_log_keeps_the_threads_that_setup_named_while_it_tries_again(self):
+        self.install(later=True)
+        silent = Path(f"{self.calls}.silent")
+        silent.touch()
+        fails = Path(f"{self.calls}.fails")
+        tries = []
+        def sleep(_):
+            tries.append(1)
+            if len(tries) == 1:  # the next one fails, and the one after it has nothing to name
+                fails.touch()
+                self.t3_settings({"mcpServers": {"broam": {"enabled": True, "transport": {"type": "stdio", "command": "/bin/sh", "env": [],
+                                 "args": [f"{self.home}/.local/share/broam/broam-tools.sh"]}}}})
+            else:
+                fails.unlink(missing_ok=True)
+                silent.unlink(missing_ok=True)
+        with no_waiting(lambda seconds: None if seconds == 0.2 else sleep(seconds)):
+            self.apply()
+        self.assertEqual(len(self.made()), 3)
+        self.assertTrue(script.settled())
+        self.assertEqual(self.log().count("A busy thread"), 1)
+        self.assertNotIn("could not run", self.log())
+
+    def test_a_server_of_somebody_else_is_no_reason_to_try_again_with_the_later_version_either(self):
+        self.install(later=True)
+        theirs = {"enabled": True, "transport": {"type": "stdio", "command": "theirs", "args": ["x"], "env": []}}
+        self.t3_settings({"mcpServers": {"broam": theirs}})
+        self.apply()
+        self.assertEqual(len(self.made()), 1)
+        self.assertTrue(script.settled())
+        self.assertEqual(self.tools(), theirs)
+
+    def test_waits_until_the_kept_command_and_claudes_hook_are_those_of_the_installed_version(self):
+        self.install()
+        self.apply()
+        self.install("the later hook", later=True)
+        kept, claude = script.leaving_command(), self.claude.read_text()
+        for file, other, reason in ((kept, "another version", "is not that of the installed version"),
+                                    (self.claude, claude.replace("broam-hook-", "broam-hook-0"), "would add a second one"), (self.claude, None, "would add a second one")):
+            with self.subTest(file=file.name, other=other):
+                shutil.copy(self.package / "cli.mjs", kept)
+                self.claude.write_text(claude)
+                file.write_text(other) if other else file.unlink()
+                with patch.object(self, "keep"), no_waiting(Mock(side_effect=InterruptedError)), self.assertRaises(InterruptedError):
+                    self.apply()
+                self.assertIn(reason, self.log())
+                self.assertEqual(len(self.made()), 1)
+        self.claude.write_text(claude)
+        self.apply()
+        self.assertEqual(len(self.made()), 2)
 
     def test_settings_that_cannot_be_read_do_not_show_that_broam_is_out(self):
         self.install()
