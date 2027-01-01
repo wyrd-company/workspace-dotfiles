@@ -43,7 +43,8 @@ export WYRD_GIT_SHIM_DEPTH=$((depth + 1))
 # took this file for its own real git and would call it again.
 self_dir=$(cd -P -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 # Called by a Git that starts its commands through this file (see the end). The real git needs its own directory back.
-if [ "${GIT_EXEC_PATH:-}" = "$self_dir" ]; then export GIT_EXEC_PATH=$WYRD_GIT_EXEC_PATH; fi
+started_by_git=false
+if [ "${GIT_EXEC_PATH:-}" = "$self_dir" ]; then started_by_git=true; export GIT_EXEC_PATH=$WYRD_GIT_EXEC_PATH; fi
 real_git=${WYRD_REAL_GIT:-}
 if [ -z "$real_git" ]; then
   IFS=: read -r -a path_dirs <<<"$PATH"
@@ -467,6 +468,11 @@ ask_kynes() {
 run_as_claimed() { # after the token has ended, run as whoever claimed the thread in T3 Code, or return when nobody has
   [ -n "$helper" ] && [ -e "$(identity_file "$T3CODE_THREAD_ID")" ] || return 0
   echo "git: the Kynes token of operator $registered does not count any more, so the identity chosen in T3 Code does." >&2
+  # The helper would take the author of a commit that a rebase replays for a stale one. `git rebase --continue` keeps it.
+  if $started_by_git && [ -n "${GIT_AUTHOR_NAME:-}" ] && [ -d "$(query_git "${prefix[@]}" rev-parse --git-path rebase-merge)" ]; then
+    echo "git: it ended during this rebase. Go on with: git rebase --continue" >&2
+    exit 1
+  fi
   # A Git command of the operator can have started this one and passed on their name and key
   unset OPERATOR GIT_COMMITTER_NAME GIT_COMMITTER_EMAIL GIT_SSH_COMMAND
   args=(-c "core.sshCommand=$self_dir/git-ssh-guard" "${args[@]}")
@@ -558,7 +564,7 @@ if [ -n "$registered_token" ]; then
     check_operator_token
     # The token can end while this runs. Git looks for the git of a hook or of `rebase --exec` in its own directory
     # first, so name this one as that, and each comes back here to be checked.
-    WYRD_GIT_EXEC_PATH=$(query_git --exec-path) || exit
+    WYRD_GIT_EXEC_PATH=$(query_git "${prefix[@]}" --exec-path) || exit
     export WYRD_GIT_EXEC_PATH PATH="$WYRD_GIT_EXEC_PATH:$PATH"
     exec_path=(--exec-path="$self_dir")
   else
@@ -594,7 +600,8 @@ export OPERATOR=$operator  # read by git-ssh-guard and by nested Git calls (hook
 # A stale environment must not replace the selected committer or SSH key. Git preserves the
 # original author for cherry-picks/rebases, and an explicit --author still works.
 export GIT_COMMITTER_NAME="$OP_NAME" GIT_COMMITTER_EMAIL="$email"
-unset GIT_AUTHOR_NAME GIT_AUTHOR_EMAIL GIT_SSH
+unset GIT_SSH
+$started_by_git || unset GIT_AUTHOR_NAME GIT_AUTHOR_EMAIL  # Git itself names the author of a commit that it replays
 pubkey=${OP_PUBKEY//\'/\'\\\'\'}
 export GIT_SSH_COMMAND="ssh -i '$pubkey' -o IdentitiesOnly=yes"
 exec "$real_git" \

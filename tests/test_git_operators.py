@@ -1031,6 +1031,54 @@ class GitOperatorTests(unittest.TestCase):
                         if who:
                             self.run_git("reset", "-q", "--hard", "HEAD~1", check=True)
 
+    def test_a_rebase_by_token_keeps_the_author_through_a_conflict(self):
+        self.behind_helper("operator", "set", "--token", settings={"KYNES_TOKEN": "operator"}, check=True)
+        git = lambda *args, **options: self.behind_helper(*args, **{"check": True, **options})
+        shared = self.repo / "shared"
+        def change(text, *author):
+            shared.write_text(text)
+            git("add", "shared")
+            git("commit", "-qm", text, *author)
+        change("base")
+        git("switch", "-qc", "side")
+        change("side", "--author", "Original Author <original@example.test>")
+        git("switch", "-q", "main")
+        change("main")
+        for run in (self.run_git, self.behind_helper):
+            for ended in ({}, {"REVOKED": "yes"}):
+                if ended and run == self.run_git:
+                    continue
+                with self.subTest(run=run.__name__, ended=ended):
+                    thread = {"T3CODE_THREAD_ID": "test-thread"}
+                    git("switch", "-qC", "again", "side")
+                    self.assertNotEqual(run("rebase", "main", settings=thread).returncode, 0)
+                    shared.write_text("resolved")
+                    git("add", "shared")
+                    if ended:  # between the start of the command and its commit
+                        self.give_identity()
+                        kynes = self.bin / "kynes"
+                        whole = kynes.read_text()
+                        asked = self.root / "asked-once"
+                        kynes.write_text(whole.replace("#!/bin/sh\n", f"#!/bin/sh\n[ ! -e {asked} ] || REVOKED=yes; : >{asked}\n", 1))
+                        stopped = run("rebase", "--continue", settings=thread)
+                        self.assertNotEqual(stopped.returncode, 0)
+                        self.assertIn("Go on with: git rebase --continue", stopped.stderr)
+                        kynes.write_text(whole)
+                    run("rebase", "--continue", settings={**thread, **ended}, check=True)
+                    committer = "Kiroshi Person" if ended else "Selected Person"
+                    self.assertRegex(self.last_commit(), rf"^Original Author <original@example.test>\|{committer} ")
+                    self.assertEqual(self.run_git("log", "-1", "--format=%s").stdout, "side\n")
+
+    def test_a_token_leaves_the_folder_that_the_caller_names_for_gits_programs(self):
+        self.set_token("operator")
+        folder = self.root / "programs"
+        folder.mkdir()
+        helper = folder / "git-remote-odd"
+        helper.write_text("#!/bin/sh\necho found-the-helper >&2\nexit 1\n")
+        helper.chmod(0o755)
+        self.assertIn("found-the-helper", self.run_git(f"--exec-path={folder}", "push", "odd::x", "HEAD", thread=True,
+                                                          settings={"GIT_ALLOW_PROTOCOL": "odd"}).stderr)
+
     def test_an_operator_who_claimed_the_thread_too_is_there_in_person(self):
         operator = self.home / ".config/git/operators/person"
         operator.write_text(operator.read_text().replace("Selected Person", "Kiroshi Person"))
