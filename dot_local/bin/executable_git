@@ -80,8 +80,9 @@ command_args=("${args[@]:$i}")
 lookup_prefix=("${prefix[@]}")
 
 thread_file() { # thread_file <directory> <thread id>; ids may contain `/`, `:` and `%`
-  local id=$2
+  local LC_ALL=C id=$2
   id=${id//%/%25}; id=${id//\//%2F}
+  [ ${#id} -le 250 ] || id=sha256-$(printf '%s' "$2" | sha256sum | cut -d' ' -f1)  # too long for a file's name
   printf '%s/%s' "$1" "$id"
 }
 

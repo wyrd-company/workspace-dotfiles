@@ -45,7 +45,7 @@ exec "$next" "${prefix[@]}" -c user.name="$name" -c user.email="$email" "$@"
 # Its companion command
 COMMAND = r"""#!/usr/bin/env bash
 threads=$HOME/.local/state/kiroshi-git-identity/threads
-case "$1" in --help) echo "Usage: kiroshi-git-identity copy --from <id>" ;; *) echo "copied: $*" ;; esac
+case "$1" in --help) echo "Usage: kiroshi-git-identity copy --from <id>" ;; copy) ln "$threads/$3.json" "$threads/$T3CODE_THREAD_ID.json" && echo "copied: $*" ;; *) exit 2 ;; esac
 """
 
 
@@ -998,6 +998,20 @@ class GitOperatorTests(unittest.TestCase):
         self.behind_helper("operator", "set", "--token", settings={"KYNES_TOKEN": "operator"}, check=True)
         copied = self.behind_helper("operator", "set", "--from", "parent", check=True)
         self.assertIn("goes first for as long as it counts", copied.stderr)
+        for settings, name in (({}, "|Selected Person"), ({"REVOKED": "yes"}, "|Kiroshi Person")):
+            self.behind_helper("commit", "--allow-empty", "-qm", "x", settings=settings, check=True)
+            self.assertIn(name, self.last_commit())
+
+    def test_a_token_works_for_a_thread_id_too_long_for_a_file(self):
+        for run in (self.run_git, self.behind_helper):
+            for thread in ("a" * 1000, "b" * 1000, "thread:" + "/%" * 60):
+                with self.subTest(run=run.__name__, thread=thread[:9]):
+                    settings = {"T3CODE_THREAD_ID": thread}
+                    run("operator", "set", "--token", settings={**settings, "KYNES_TOKEN": "operator"}, check=True)
+                    run("commit", "--allow-empty", "-qm", "x", settings=settings, check=True)
+                    self.assertIn("|Selected Person", self.last_commit())
+                    self.assertEqual(run("commit", "--allow-empty", settings={**settings, "REVOKED": "yes"}).returncode, 1)
+        self.assertEqual(self.behind_helper("operator", "show", thread="c" * 1000).returncode, 1)
 
     def test_a_token_goes_on_when_the_plugin_is_turned_off(self):
         self.behind_helper("operator", "set", "--token", settings={"KYNES_TOKEN": "operator"}, check=True)
