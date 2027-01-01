@@ -13,8 +13,8 @@
 #      Everything else (including fetch, clone and tags) passes through.
 # T3 Code's server can write snapshot objects with its own identity through `commit-tree`.
 #
-# In a thread behind the helper of Kiroshi's Git Identity, the helper decides instead, and only the bot of 3 is left to
-# this file.
+# In a thread behind the helper of Kiroshi's Git Identity, the helper decides instead. Left to this file are the bot of
+# 3, and the operator whose token registered a thread that nobody has claimed with "Use my identity".
 #
 # Identity = user.name, user.email (chosen by the GitHub owner of `origin`) and core.sshCommand
 # selecting the operator's key in the forwarded ssh-agent. See `git operator --help` for the
@@ -58,6 +58,7 @@ query_git() { WYRD_GIT_SHIM_QUERY="$real_git" "$real_git" "$@"; }
 operators_dir="$HOME/.config/git/operators"
 registry_dir="${XDG_STATE_HOME:-$HOME/.local/state}/git-operators/threads"
 bots_dir="${XDG_STATE_HOME:-$HOME/.local/state}/git-operators/bots"
+identity_dir="${KIROSHI_GIT_IDENTITY_STATE_DIR:-${XDG_STATE_HOME:-$HOME/.local/state}/kiroshi-git-identity}/threads"
 
 # Global options before the subcommand, kept so `remote get-url origin` sees the same -C/--git-dir.
 prefix=()
@@ -82,6 +83,14 @@ thread_file() { # thread_file <directory> <thread id>; ids may contain `/`, `:` 
   local id=$2
   id=${id//%/%25}; id=${id//\//%2F}
   printf '%s/%s' "$1" "$id"
+}
+
+identity_file() { # the file of a thread's Git Identity record, as in git-operator
+  local LC_ALL=C name
+  name=$(thread_file "" "$1")
+  name=${name#/}; name=${name//:/%3A}
+  [ ${#name} -le 250 ] || name=sha256-$(printf '%s' "$1" | sha256sum | cut -d' ' -f1)
+  printf '%s/%s.json' "$identity_dir" "$name"
 }
 
 find_owner() { # set `owner` to the GitHub owner of `origin`, or to nothing
@@ -141,17 +150,25 @@ run_as_bot() {
     "${invocation_args[@]}"
 }
 
+registered="" registered_token=""
+if [ -n "${T3CODE_THREAD_ID:-}" ] && [ -r "$(thread_file "$registry_dir" "$T3CODE_THREAD_ID")" ]; then
+  { read -r registered; read -r registered_token; } <"$(thread_file "$registry_dir" "$T3CODE_THREAD_ID")" || true
+fi
+
 # Kiroshi's Git Identity decides who a thread is where Kiroshi runs that plugin: its Agent keeps the plugin's package
 # here for as long as it does, with the helper of the version that Kiroshi runs. The helper calls this file back.
+helper=""
 if [ -n "${T3CODE_THREAD_ID:-}" ] && [ -z "${KIROSHI_GIT_SHIM_DEPTH:-}" ]; then
-  helper=""
   for d in "${WYRD_KIROSHI_STATE:-/var/lib/kiroshi}"/agent-packages/wyrd.git-identity/*/shim; do
     # `<version>.sync-<id>` is a package that the Agent is still unpacking
     [ -r "$d/git" ] && [[ "$d" != *.sync-*/shim ]] || continue
     # An Agent that was away while the plugin was updated leaves the old version beside the new one
     if [ -z "$helper" ] || [ "$d" -nt "$helper" ]; then helper=$d; fi
   done
-  if [ -n "$helper" ]; then
+  # The helper would stop a thread whose operator came with a token that only `git operator` knows. This file checks that
+  # token, until somebody claims the thread. `git operator` itself runs behind the helper, which tells it that there is one.
+  if [ -n "$helper" ] && { [ -z "$registered_token" ] || [ "${command_args[0]:-}" = operator ] ||
+    [ -e "$(identity_file "$T3CODE_THREAD_ID")" ]; }; then
     # The Agent unpacks files without their mode, and the helper has Git start it by name
     [ -x "$helper/git" ] || chmod u+x "$helper"/* || exit 1
     KIROSHI_REAL_GIT="$self_dir/git" PATH="$PATH:$helper" exec "$helper/git" "$@"
@@ -436,11 +453,6 @@ t3_server_snapshot() {
   [[ "$parent_mode" = serve || "$parent_mode" = __process-launcher ]]
 }
 
-registered="" registered_token=""
-if [ -n "${T3CODE_THREAD_ID:-}" ] && [ -r "$(thread_file "$registry_dir" "$T3CODE_THREAD_ID")" ]; then
-  { read -r registered; read -r registered_token; } <"$(thread_file "$registry_dir" "$T3CODE_THREAD_ID")" || true
-fi
-
 # Whether the token that registered this thread's operator still counts. --no-offline, as in run_as_bot.
 ask_kynes() {
   KYNES_TOKEN=$registered_token kynes verify --no-offline --as "t3-thread:$T3CODE_THREAD_ID" --grant "operator=$registered" >/dev/null
@@ -456,7 +468,11 @@ check_operator_token() { # stop unless it does
   else
     echo "git: this thread's Kynes token does not let it commit or push as operator $registered any more." >&2
     echo "     Ask whoever gave it to you for a new one, then run: KYNES_TOKEN='<token>' git operator set --token" >&2
-    echo "     Or ask the user which operator they are, then run: git operator set <handle>" >&2
+    if [ -n "$helper" ]; then
+      echo "     Or ask the user to choose \"Use my identity\" in the thread details card in T3 Code." >&2
+    else
+      echo "     Or ask the user which operator they are, then run: git operator set <handle>" >&2
+    fi
   fi
   exit 1
 }
