@@ -975,6 +975,9 @@ class GitOperatorTests(unittest.TestCase):
                 self.assertIn(claimed, self.last_commit())
                 self.assertEqual(self.behind_helper("outside", settings={**ended, "OPERATOR": "person"}, check=True).stdout, "operator=\n")
                 self.assertNotIn("Selected Person", self.last_commit())
+                # The claimed identity has no SSH key here, and the guard must not take the operator for a checked one
+                pushed = self.behind_helper("push", "git@example.test:repo", "HEAD", settings={**ended, "OPERATOR": "person"})
+                self.assertIn("SSH push requires an SSH key", pushed.stderr)
                 self.assertIn("Kiroshi Person", self.behind_helper("operator", "show", "--in-person", settings=ended, check=True).stdout)
                 self.behind_helper("operator", "set", "--from", "test-thread", thread="child-thread", settings=ended, check=True)
                 shutil.rmtree(self.home / ".local/state")
