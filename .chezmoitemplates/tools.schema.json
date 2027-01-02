@@ -89,6 +89,16 @@
             "requirement": { "type": "string", "pattern": "^[A-Za-z0-9][^\\r\\n]*$" }
           }
         },
+        "uv_project": {
+          "type": "object",
+          "required": ["repository", "commit", "project"],
+          "additionalProperties": false,
+          "properties": {
+            "repository": { "$ref": "#/$defs/githubRepository" },
+            "commit": { "type": "string", "pattern": "^[0-9a-f]{40}$" },
+            "project": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._/-]*$" }
+          }
+        },
         "script": {
           "type": "object",
           "required": ["url", "bin"],

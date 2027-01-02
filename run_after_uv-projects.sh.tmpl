@@ -1,0 +1,67 @@
+{{- $projects := list -}}
+{{- range .tools -}}
+{{-   with get (get . "install" | default dict) "uv_project" -}}
+{{-     $projects = append $projects . -}}
+{{-   end -}}
+{{- end -}}
+{{- if $projects -}}
+#!/bin/bash
+# Installs the tools that are a Python project in a GitHub repository, each at the commit the manifest names and with
+# the dependencies of its lockfile. Runs on every apply, and does nothing for what is installed. The repository can be
+# private: git signs in through the gh shim, as an agent's or the automation's GitHub App, or with a person's own login.
+#
+# A tool that cannot be installed is reported, keeps the version it has, and does not stop the rest of the apply.
+set -uo pipefail
+root="${XDG_DATA_HOME:-$HOME/.local/share}/uv-projects"
+gh="$HOME/.local/bin/gh"
+
+fetch() {
+  local checkout=$1 repository=$2 commit=$3
+  git init --quiet "$checkout" &&
+    GH_REPO="$repository" GIT_TERMINAL_PROMPT=0 git -C "$checkout" -c credential.https://github.com.helper= \
+      -c "credential.https://github.com.helper=!'$gh' auth git-credential" \
+      fetch --quiet --depth 1 "https://github.com/$repository" "$commit" &&
+    git -C "$checkout" checkout --quiet FETCH_HEAD
+}
+
+install_project() {
+  local name=$1 repository=$2 commit=$3 project=$4
+  local target="$root/$name/$commit" link="$HOME/.local/bin/$name" checkout failure="" other
+  # Started, and not only looked for: its Python can have been removed since.
+  if [ "$(readlink -- "$link")" = "$target/bin/$name" ] && "$link" --help >/dev/null 2>&1; then
+    return
+  fi
+  checkout=$(mktemp -d)
+  if ! command -v uv >/dev/null; then
+    failure="uv is not installed"
+  elif ! fetch "$checkout" "$repository" "$commit"; then
+    failure="cannot read $repository at $commit; this workspace's GitHub login needs read access to it"
+  elif ! UV_PROJECT_ENVIRONMENT="$target" UV_LINK_MODE=copy uv sync --quiet --frozen --no-dev --no-editable --project "$checkout/$project"; then
+    failure="uv could not install $project of $repository at $commit"
+  elif ! "$target/bin/$name" --help >/dev/null; then
+    failure="$project of $repository at $commit gives no command $name that starts"
+  fi
+  rm -rf -- "${checkout:?}"
+  if [ -n "$failure" ]; then
+    if [ -x "$link" ]; then other="keeping the installed version"; else other="it is not installed"; fi
+    echo "uv-projects: $name: $failure; $other" >&2
+    return
+  fi
+  mkdir -p -- "$HOME/.local/bin"
+  ln -sfn -- "$target/bin/$name" "$link"
+  for other in "$root/$name"/*; do
+    [ "$other" = "$target" ] || rm -rf -- "${other:?}"
+  done
+}
+
+mkdir -p -- "$root"
+exec {lock}<"$root"
+flock --exclusive "$lock"
+{{- range .tools -}}
+{{- $name := .name -}}
+{{- with get (get . "install" | default dict) "uv_project" }}
+install_project {{ $name | shellQuote }} {{ .repository | shellQuote }} {{ .commit | shellQuote }} {{ .project | shellQuote }}
+{{- end -}}
+{{- end }}
+exit 0
+{{ end -}}

@@ -22,6 +22,8 @@ In a workspace that has Broam's address, the dotfiles add Broam's hook to Antigr
 
 Postplan reads its API key from `~/.postplan/credentials.json`. On every apply, `run_after_postplan-credentials.sh` reads that key from OpenBao at `kv/workspace/postplan`, field `api_key`, and writes the file. See `docs/postplan.md`.
 
+`conversations` searches what people, agents and models said to each other in all workspaces, and opens a conversation. It comes from a private repository at a pinned commit. See `docs/conversations.md`.
+
 `ledger` records the resources a thread or task acquires and how to clean them up, in Skate databases; the boat wrapper records sandboxes itself. See `docs/ledger.md`.
 
 `repo-registry` maps canonical Git repositories to their owning workspace, T3 environment, and T3 project in the shared NATS JetStream KV bucket `repo-registry`. See `docs/repo-registry.md`.
