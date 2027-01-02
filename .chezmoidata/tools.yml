@@ -278,7 +278,7 @@ tools:
     install:
       uv_project:
         repository: wyrd-company/kaizen
-        commit: 1bd86d3ceda389902ede06f9d640c40a5567daa4
+        commit: cd276fc9864bdafd134202cea85cdb8eb628ef2e
         project: conversations/search
 
   - name: boat
